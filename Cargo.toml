@@ -1,0 +1,21 @@
+[package]
+name = "project-bridge"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# GUI（Zed の GPUI）。Windows だけが対象なので Linux 向けの既定の feature は外す
+gpui = { version = "0.3.0", default-features = false, features = ["windows-manifest"] }
+# 実行環境（Windows）に合う GPUI の土台を選ぶ
+gpui_platform = "0.3.0"
+# claude・gh の JSON 出力や保存データを読み書きする（どちらも GPUI が既に使っている版）
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Backlog API を呼ぶ HTTP クライアント。TLS は Windows 標準（SChannel）を使い、C コンパイラの要る rustls/ring は入れない
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
+# Backlog の API キーを Windows の資格情報マネージャーに保存する
+keyring = { version = "3.6", features = ["windows-native"] }
+# タスクトレイ（通知領域）にアイコンを出して常駐する。Linux 用の既定 feature は外す
+tray-icon = { version = "0.28", default-features = false }
+# トレイのクリックを GPUI 側へ渡す非同期チャネル（GPUI が既に使っている版）
+async-channel = "2"
