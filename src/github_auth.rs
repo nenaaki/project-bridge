@@ -149,6 +149,8 @@ impl Permission {
 /// アクセスできるリポジトリ
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Repo {
+    /// GitHub のリポジトリ ID（名前を変えても変わらない）
+    pub id: u64,
     /// `owner/name`
     pub full_name: String,
     pub private: bool,
@@ -163,6 +165,7 @@ pub struct Repo {
 /// `GET /user/repos` の応答のうち、使う項目だけ
 #[derive(Debug, Deserialize)]
 struct RawRepo {
+    id: u64,
     full_name: String,
     #[serde(default)]
     private: bool,
@@ -204,6 +207,7 @@ impl From<RawRepo> for Repo {
             Permission::Read
         };
         Self {
+            id: raw.id,
             full_name: raw.full_name,
             private: raw.private,
             in_org: raw.owner.kind == "Organization",
@@ -382,11 +386,12 @@ mod tests {
     #[test]
     fn parses_paginated_repos() {
         // --paginate はページごとの配列を続けて出す
-        let output = r#"[{"full_name":"me/tool","private":false,"html_url":"https://github.com/me/tool","description":"便利ツール","owner":{"type":"User"},"permissions":{"admin":true,"maintain":true,"push":true,"triage":true,"pull":true}}]
-[{"full_name":"corp/app","private":true,"html_url":"https://github.com/corp/app","description":"","owner":{"type":"Organization"},"permissions":{"admin":false,"maintain":false,"push":false,"triage":false,"pull":true}}]"#;
+        let output = r#"[{"id":1,"full_name":"me/tool","private":false,"html_url":"https://github.com/me/tool","description":"便利ツール","owner":{"type":"User"},"permissions":{"admin":true,"maintain":true,"push":true,"triage":true,"pull":true}}]
+[{"id":2,"full_name":"corp/app","private":true,"html_url":"https://github.com/corp/app","description":"","owner":{"type":"Organization"},"permissions":{"admin":false,"maintain":false,"push":false,"triage":false,"pull":true}}]"#;
         let repos = parse_repos(output).unwrap();
         assert_eq!(repos.len(), 2);
         assert_eq!(repos[0].full_name, "me/tool");
+        assert_eq!((repos[0].id, repos[1].id), (1, 2));
         assert_eq!(repos[0].permission, Permission::Admin);
         assert!(!repos[0].in_org);
         assert_eq!(repos[1].permission, Permission::Read);
