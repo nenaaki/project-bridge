@@ -2,25 +2,39 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backlog;
+mod backlog_issues;
+mod backlog_oauth;
 mod claude_auth;
 mod cli;
+mod gateway;
 mod github_auth;
 mod links;
+mod local_repos;
+mod scroll;
+mod store;
 mod tray;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use backlog::{BacklogStatus, Project};
+use backlog_oauth::OAuthApp;
 use claude_auth::AuthStatus;
 use github_auth::{GithubStatus, Repo};
 use gpui::{
-    App, Bounds, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, KeyDownEvent, QuitMode,
-    SharedString, Stateful, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
-    div, prelude::*, px, rgb, size,
+    App, Bounds, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle,
+    KeyDownEvent, PathPromptOptions, QuitMode, ScrollEvent, ScrollHandle, SharedString, Stateful,
+    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, rgb,
+    size,
 };
 use gpui_platform::application;
 use links::{CARDINALITY, Links, ProjectRef, RepoRef};
+use local_repos::{LocalRepos, LocalStatus, Location};
+use scroll::Wheel;
 use tray::TrayCommand;
 
 const COLOR_BG: u32 = 0x2b2d31;
@@ -58,6 +72,15 @@ impl BacklogSpace {
     }
 }
 
+/// Backlog のスペースの追加の状態
+enum BacklogAdding {
+    Idle,
+    /// API キーを確かめている
+    CheckingKey,
+    /// ブラウザでの許可を待っている（中の値を true にするとやめる）
+    WaitingBrowser(Arc<AtomicBool>),
+}
+
 /// 関連付けの候補にする Backlog のプロジェクトの状態
 enum ProjectList {
     NotLoaded,
@@ -84,13 +107,18 @@ struct MainView {
     repos: RepoList,
     /// 登録した Backlog のスペース（None は一覧を読み込み中、Err は読み込めなかった）
     backlog: Option<Result<Vec<BacklogSpace>, String>>,
-    /// Backlog のスペースを追加している最中か（API キーの確認中）
-    backlog_adding: bool,
+    backlog_adding: BacklogAdding,
+    /// OAuth の client_id と client_secret を保存してあるか
+    oauth_app_saved: bool,
     /// Backlog の入力欄
     space_input: String,
     key_input: String,
+    client_id_input: String,
+    client_secret_input: String,
     space_focus: FocusHandle,
     key_focus: FocusHandle,
+    client_id_focus: FocusHandle,
+    client_secret_focus: FocusHandle,
     /// Backlog の入力欄についての注意（入力の誤りなど）
     backlog_note: Option<String>,
     /// リポジトリと Backlog のプロジェクトの関連付け
@@ -101,6 +129,22 @@ struct MainView {
     linking: Option<RepoRef>,
     /// 関連付けの候補にする Backlog のプロジェクト
     projects: ProjectList,
+    /// リポジトリとローカルリポジトリの関連付け
+    locals: LocalRepos,
+    /// ローカルリポジトリの状態（入っていなければ確認中）
+    local_status: HashMap<Location, LocalStatus>,
+    /// ホイールで、いま動かしているもの
+    wheel: Wheel,
+    /// リポジトリ一覧のスクロール位置
+    repos_scroll: ScrollHandle,
+    /// プロジェクトを選ぶ欄のスクロール位置
+    projects_scroll: ScrollHandle,
+    /// Claude Code からの接続の待ち受け（Err は始められなかった理由）
+    gateway: Result<(), String>,
+    /// 登録コマンドをコピーしたときの知らせ
+    gateway_note: Option<Result<String, String>>,
+    /// ローカルリポジトリについての注意（関連付けられなかったなど）
+    local_note: Option<String>,
 }
 
 impl MainView {
@@ -110,17 +154,34 @@ impl MainView {
             github: GithubState::Checking,
             repos: RepoList::NotLoaded,
             backlog: None,
-            backlog_adding: false,
+            backlog_adding: BacklogAdding::Idle,
+            oauth_app_saved: false,
             space_input: String::new(),
             key_input: String::new(),
+            client_id_input: String::new(),
+            client_secret_input: String::new(),
             space_focus: cx.focus_handle(),
             key_focus: cx.focus_handle(),
+            client_id_focus: cx.focus_handle(),
+            client_secret_focus: cx.focus_handle(),
             backlog_note: None,
             links: Links::default(),
             link_note: None,
             linking: None,
             projects: ProjectList::NotLoaded,
+            locals: LocalRepos::default(),
+            local_status: HashMap::new(),
+            local_note: None,
+            wheel: Wheel::default(),
+            repos_scroll: ScrollHandle::new(),
+            projects_scroll: ScrollHandle::new(),
+            gateway: gateway::start(),
+            gateway_note: None,
         };
+        match local_repos::load() {
+            Ok(saved) => view.locals = saved,
+            Err(e) => view.local_note = Some(e),
+        }
         match links::load() {
             Ok(saved) => view.links = saved,
             Err(e) => view.link_note = Some(e),
@@ -129,6 +190,7 @@ impl MainView {
         view.check_claude(cx);
         view.check_github(cx);
         view.load_backlog(cx);
+        view.check_locals(cx);
         view
     }
 
@@ -245,7 +307,10 @@ impl MainView {
                 "github-repos-reload",
                 "一覧を更新",
                 cx,
-                |v, cx| v.load_repos(cx),
+                |v, cx| {
+                    v.load_repos(cx);
+                    v.check_locals(cx);
+                },
             ));
 
         let mut container = div().flex().flex_col().gap_2().child(header);
@@ -259,14 +324,21 @@ impl MainView {
             .flex_col()
             .max_h(px(280.))
             .overflow_y_scroll()
+            .track_scroll(&self.repos_scroll)
+            .on_scroll(Self::list_wheel("github-repos", &self.repos_scroll, cx))
             .rounded_md()
             .bg(rgb(COLOR_INPUT));
         for (i, repo) in repos.iter().enumerate() {
             let linked: Vec<ProjectRef> = self.links.projects_of(repo.id).cloned().collect();
-            list = list.child(repo_row(i, repo, &linked, cx));
+            let locals: Vec<_> = self
+                .locals
+                .locations_of(repo.id)
+                .map(|location| (location.clone(), self.local_status.get(location).cloned()))
+                .collect();
+            list = list.child(repo_row(i, repo, &linked, &locals, cx));
         }
         container = container.child(list);
-        if let Some(note) = &self.link_note {
+        for note in [&self.link_note, &self.local_note].into_iter().flatten() {
             container = container.child(
                 div()
                     .text_color(rgb(COLOR_NG))
@@ -277,6 +349,162 @@ impl MainView {
             container = container.child(self.project_picker(repo, cx));
         }
         container
+    }
+
+    /// 画面の中の一覧でホイールが回されたときの処理。一覧と画面全体の、どちらか一方だけを動かす。
+    /// GPUI が一覧の位置を動かしたあとに呼ばれるので、画面全体に任せるときは位置を戻す
+    fn list_wheel(
+        name: &'static str,
+        handle: &ScrollHandle,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static {
+        let handle = handle.clone();
+        cx.listener(move |view, event: &ScrollEvent, window, cx| {
+            let delta = event.delta.pixel_delta(window.line_height()).y;
+            if delta == px(0.) {
+                return;
+            }
+            // 位置は、一番上が 0 で、下に行くほど小さくなる
+            let mut before = handle.offset();
+            before.y -= delta;
+            let can_move = if delta > px(0.) {
+                before.y < px(0.)
+            } else {
+                before.y > -handle.max_offset().y
+            };
+            if view.wheel.list_takes(name, can_move, Instant::now()) {
+                cx.stop_propagation();
+            } else {
+                handle.set_offset(before);
+            }
+        })
+    }
+
+    /// Claude Code に登録するコマンドをクリップボードに入れる
+    fn copy_register_command(&mut self, wsl: bool, cx: &mut Context<Self>) {
+        self.gateway_note = Some(gateway::register_command(wsl).map(|command| {
+            cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+            let shell = if wsl { "WSL" } else { "PowerShell" };
+            format!("コピーしました。{shell} に貼り付けて実行してください: {command}")
+        }));
+        cx.notify();
+    }
+
+    /// Claude Code 連携（MCP）の欄
+    fn gateway_section(&self, cx: &mut Context<Self>) -> Div {
+        let status = match &self.gateway {
+            Ok(()) => (
+                "Claude Code からの接続を待っています（ポートは使いません）".to_string(),
+                Some(true),
+            ),
+            Err(e) => (e.clone(), Some(false)),
+        };
+        let mut section = section("Claude Code 連携（MCP）", status).child(
+            div()
+                .flex()
+                .gap_2()
+                .child(button(
+                    "gateway-copy",
+                    "登録コマンドをコピー（Windows）",
+                    cx,
+                    |v, cx| v.copy_register_command(false, cx),
+                ))
+                .child(button(
+                    "gateway-copy-wsl",
+                    "登録コマンドをコピー（WSL）",
+                    cx,
+                    |v, cx| v.copy_register_command(true, cx),
+                )),
+        );
+        if let Some(note) = &self.gateway_note {
+            let (text, color) = match note {
+                Ok(text) => (text, COLOR_MUTED),
+                Err(text) => (text, COLOR_NG),
+            };
+            section = section.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(color))
+                    .child(SharedString::from(text.clone())),
+            );
+        }
+        section
+    }
+
+    /// 関連付けたローカルリポジトリの状態をまとめて確かめる（止まっている WSL は起動しない）
+    fn check_locals(&mut self, cx: &mut Context<Self>) {
+        let locations: Vec<Location> = self.locals.locations().cloned().collect();
+        for location in locations {
+            self.check_local(location, false, cx);
+        }
+    }
+
+    fn check_local(&mut self, location: Location, start_wsl: bool, cx: &mut Context<Self>) {
+        self.local_status.remove(&location);
+        let target = location.clone();
+        Self::run_in_background(
+            cx,
+            move || local_repos::check(&target, start_wsl),
+            move |view, status, _| {
+                view.local_status.insert(location, status);
+            },
+        );
+        cx.notify();
+    }
+
+    /// フォルダを選んでもらい、そのリポジトリのクローンだと確かめられたら関連付ける
+    fn add_local(&mut self, repo: RepoRef, cx: &mut Context<Self>) {
+        self.local_note = None;
+        let selected = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("関連付ける".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let folder = match selected.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Err(e)) => {
+                    this.update(cx, |view, cx| {
+                        view.local_note = Some(format!("フォルダを選べません（{e}）"));
+                        cx.notify();
+                    })
+                    .ok();
+                    None
+                }
+                // やめた
+                _ => None,
+            };
+            let Some(folder) = folder else { return };
+            this.update(cx, |view, cx| {
+                view.local_note = Some(format!("{} を確かめています…", folder.display()));
+                cx.notify();
+                let target = repo.clone();
+                Self::run_in_background(
+                    cx,
+                    move || local_repos::inspect(&target, &folder),
+                    move |view, result, cx| match result {
+                        Ok(location) => {
+                            view.locals.link(repo, location.clone());
+                            view.local_note = local_repos::save(&view.locals).err();
+                            view.check_local(location, true, cx);
+                        }
+                        Err(e) => view.local_note = Some(e),
+                    },
+                );
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// ローカルリポジトリの関連付けを外して保存する（フォルダには触れない）
+    fn remove_local(&mut self, location: &Location, cx: &mut Context<Self>) {
+        self.locals.unlink(location);
+        self.local_status.remove(location);
+        self.local_note = local_repos::save(&self.locals).err();
+        cx.notify();
     }
 
     /// リポジトリに関連付ける Backlog のプロジェクトを選び始める
@@ -387,6 +615,12 @@ impl MainView {
             .flex_col()
             .max_h(px(260.))
             .overflow_y_scroll()
+            .track_scroll(&self.projects_scroll)
+            .on_scroll(Self::list_wheel(
+                "project-picker",
+                &self.projects_scroll,
+                cx,
+            ))
             .rounded_md()
             .bg(rgb(COLOR_INPUT));
         let mut index = 0;
@@ -544,6 +778,14 @@ impl MainView {
             }
             Err(e) => view.backlog = Some(Err(e)),
         });
+        Self::run_in_background(
+            cx,
+            backlog::load_oauth_app,
+            |view, result, _| match result {
+                Ok(app) => view.oauth_app_saved = app.is_some(),
+                Err(e) => view.backlog_note = Some(e),
+            },
+        );
     }
 
     /// 登録した 1 つのスペースを確かめ直す
@@ -585,11 +827,114 @@ impl MainView {
 
     /// スペースの登録を消す
     fn delete_backlog_space(&mut self, space: String, cx: &mut Context<Self>) {
-        self.backlog_note = backlog::delete(&space).err();
         if let Some(Ok(spaces)) = &mut self.backlog {
             spaces.retain(|s| s.space != space);
         }
+        Self::run_in_background(
+            cx,
+            move || backlog::delete(&space),
+            |view, result, _| view.backlog_note = result.err(),
+        );
         cx.notify();
+    }
+
+    /// 入力された client_id と client_secret。両方とも空なら、保存してあるものを使う（None）
+    fn entered_oauth_app(&self) -> Result<Option<OAuthApp>, String> {
+        let client_id = self.client_id_input.trim().to_string();
+        let client_secret = self.client_secret_input.trim().to_string();
+        match (client_id.is_empty(), client_secret.is_empty()) {
+            (false, false) => Ok(Some(OAuthApp {
+                client_id,
+                client_secret,
+            })),
+            (true, true) if self.oauth_app_saved => Ok(None),
+            _ => Err("client_id と client_secret を両方入れてください".into()),
+        }
+    }
+
+    /// 標準ブラウザで Backlog の許可のページを開き、OAuth で接続する
+    fn connect_backlog(&mut self, space: &str, cx: &mut Context<Self>) {
+        if !matches!(self.backlog_adding, BacklogAdding::Idle) {
+            return;
+        }
+        let input = backlog::normalize_space(space)
+            .and_then(|space| self.entered_oauth_app().map(|app| (space, app)));
+        let (space, app) = match input {
+            Ok(input) => input,
+            Err(e) => {
+                self.backlog_note = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.backlog_note = None;
+        self.backlog_adding = BacklogAdding::WaitingBrowser(cancel.clone());
+        Self::run_in_background(
+            cx,
+            move || {
+                let app = match app {
+                    Some(app) => app,
+                    None => backlog::load_oauth_app()?
+                        .ok_or("client_id と client_secret を入れてください")?,
+                };
+                backlog_oauth::start(&space, app, cancel)
+            },
+            |view, result, cx| {
+                let session = match result {
+                    Ok(session) => session,
+                    Err(e) => {
+                        view.backlog_adding = BacklogAdding::Idle;
+                        view.backlog_note = Some(e);
+                        return;
+                    }
+                };
+                // WebView は使わず、標準ブラウザで開く
+                cx.open_url(&session.url);
+                let space = session.space.clone();
+                Self::run_in_background(
+                    cx,
+                    move || backlog::finish_oauth(&session),
+                    move |view, result, _| {
+                        view.backlog_adding = BacklogAdding::Idle;
+                        match result {
+                            Ok(status) if status.is_ok() => {
+                                view.oauth_app_saved = true;
+                                view.client_id_input.clear();
+                                view.client_secret_input.clear();
+                                view.backlog_added(space, status);
+                            }
+                            Ok(status) => {
+                                view.backlog_note = Some(format!("{space}: {}", status.message()))
+                            }
+                            Err(e) => view.backlog_note = Some(e),
+                        }
+                    },
+                );
+            },
+        );
+        cx.notify();
+    }
+
+    /// ブラウザでの許可を待つのをやめる
+    fn cancel_backlog_login(&mut self) {
+        if let BacklogAdding::WaitingBrowser(cancel) = &self.backlog_adding {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// 接続できたスペースを一覧に足す（同じスペースがあれば結果を置き換える）
+    fn backlog_added(&mut self, space: String, status: BacklogStatus) {
+        self.space_input.clear();
+        self.key_input.clear();
+        if let Some(entry) = self.backlog_space_mut(&space) {
+            entry.status = Some(status);
+        } else if let Some(Ok(spaces)) = &mut self.backlog {
+            spaces.push(BacklogSpace {
+                space,
+                status: Some(status),
+            });
+        }
     }
 
     /// 入力されたスペースの API キー発行ページを標準ブラウザで開く
@@ -606,6 +951,9 @@ impl MainView {
 
     /// 入力された API キーを確かめ、使えれば保存する
     fn save_backlog(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.backlog_adding, BacklogAdding::Idle) {
+            return;
+        }
         let space = match backlog::normalize_space(&self.space_input) {
             Ok(space) => space,
             Err(e) => {
@@ -621,7 +969,7 @@ impl MainView {
             return;
         }
         self.backlog_note = None;
-        self.backlog_adding = true;
+        self.backlog_adding = BacklogAdding::CheckingKey;
         let credentials = backlog::Credentials {
             space: space.clone(),
             api_key,
@@ -639,22 +987,10 @@ impl MainView {
                 (status, saved)
             },
             move |view, (status, saved), _| {
-                view.backlog_adding = false;
+                view.backlog_adding = BacklogAdding::Idle;
                 match saved {
                     Err(e) => view.backlog_note = Some(e),
-                    Ok(()) if status.is_ok() => {
-                        view.space_input.clear();
-                        view.key_input.clear();
-                        // 一覧に足す（同じスペースがあれば結果を置き換える）
-                        if let Some(entry) = view.backlog_space_mut(&space) {
-                            entry.status = Some(status);
-                        } else if let Some(Ok(spaces)) = &mut view.backlog {
-                            spaces.push(BacklogSpace {
-                                space,
-                                status: Some(status),
-                            });
-                        }
-                    }
+                    Ok(()) if status.is_ok() => view.backlog_added(space, status),
                     // 使えないキーは登録しない
                     Ok(()) => view.backlog_note = Some(format!("{space}: {}", status.message())),
                 }
@@ -669,6 +1005,8 @@ impl MainView {
         let text = match field {
             Field::Space => &mut view.space_input,
             Field::ApiKey => &mut view.key_input,
+            Field::ClientId => &mut view.client_id_input,
+            Field::ClientSecret => &mut view.client_secret_input,
         };
         let m = &keystroke.modifiers;
         if (m.control || m.platform) && keystroke.key == "v" {
@@ -700,6 +1038,12 @@ impl MainView {
             // API キーは画面に出さない
             // 長いキーでも欄に収まるよう、● は一定の数までにして文字数を添える
             Field::ApiKey => (masked_key(self.key_input.chars().count()), &self.key_focus),
+            Field::ClientId => (self.client_id_input.clone(), &self.client_id_focus),
+            // client_secret も画面に出さない
+            Field::ClientSecret => (
+                masked_key(self.client_secret_input.chars().count()),
+                &self.client_secret_focus,
+            ),
         };
         let focused = focus.is_focused(window);
         let focus_for_click = focus.clone();
@@ -749,6 +1093,8 @@ fn masked_key(len: usize) -> String {
 enum Field {
     Space,
     ApiKey,
+    ClientId,
+    ClientSecret,
 }
 
 impl Field {
@@ -756,6 +1102,8 @@ impl Field {
         match self {
             Self::Space => "backlog-space",
             Self::ApiKey => "backlog-api-key",
+            Self::ClientId => "backlog-client-id",
+            Self::ClientSecret => "backlog-client-secret",
         }
     }
 }
@@ -800,7 +1148,15 @@ fn backlog_row(index: usize, entry: &BacklogSpace, cx: &mut Context<MainView>) -
         cx,
         move |v, cx| v.check_backlog_space(space.clone(), cx),
     ));
-    if entry.status.is_some() && !entry.is_ok() {
+    if matches!(entry.status, Some(BacklogStatus::LoginExpired(_))) {
+        let space = entry.space.clone();
+        buttons = buttons.child(button(
+            ("backlog-reconnect", index),
+            "接続し直す",
+            cx,
+            move |v, cx| v.connect_backlog(&space, cx),
+        ));
+    } else if entry.status.is_some() && !entry.is_ok() {
         let space = entry.space.clone();
         buttons = buttons.child(button(
             ("backlog-edit", index),
@@ -858,12 +1214,71 @@ fn badge(text: impl Into<SharedString>, color: u32) -> Div {
         .child(text.into())
 }
 
+/// リポジトリの行の中に出す、ローカルリポジトリ 1 つ
+fn local_row(
+    id: String,
+    location: &Location,
+    status: Option<&LocalStatus>,
+    cx: &mut Context<MainView>,
+) -> Div {
+    let (text, color) = match status {
+        None => ("確認しています…".to_string(), COLOR_MUTED),
+        Some(status) => (
+            status.message(),
+            match status {
+                LocalStatus::Ready(state) if state.changes == 0 => COLOR_OK,
+                LocalStatus::Ready(_) => COLOR_LINK,
+                LocalStatus::WslStopped => COLOR_MUTED,
+                LocalStatus::Error(_) => COLOR_NG,
+            },
+        ),
+    };
+    let button_id = |name: &str| SharedString::from(format!("local-{name}-{id}"));
+    let (open, recheck, remove) = (location.clone(), location.clone(), location.clone());
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .py_1()
+        .text_xs()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .child(div().truncate().child(SharedString::from(format!(
+                    "ローカル: {}",
+                    location.label()
+                ))))
+                .child(
+                    div()
+                        .truncate()
+                        .text_color(rgb(color))
+                        .child(SharedString::from(text)),
+                ),
+        )
+        .child(button(button_id("open"), "開く", cx, move |_, cx| {
+            cx.open_with_system(&open.windows_path())
+        }))
+        .child(button(
+            button_id("recheck"),
+            "再確認",
+            cx,
+            move |v, cx| v.check_local(recheck.clone(), true, cx),
+        ))
+        .child(button(button_id("remove"), "外す", cx, move |v, cx| {
+            v.remove_local(&remove, cx)
+        }))
+}
+
 /// リポジトリ一覧の 1 行。クリックすると標準ブラウザで開く。
-/// `linked` はこのリポジトリに関連付けた Backlog のプロジェクト
+/// `linked` はこのリポジトリに関連付けた Backlog のプロジェクト、`locals` はローカルリポジトリとその状態
 fn repo_row(
     index: usize,
     repo: &Repo,
     linked: &[ProjectRef],
+    locals: &[(Location, Option<LocalStatus>)],
     cx: &mut Context<MainView>,
 ) -> Stateful<Div> {
     let url = repo.url.clone();
@@ -895,16 +1310,31 @@ fn repo_row(
         );
     }
 
+    for (i, (location, status)) in locals.iter().enumerate() {
+        text = text.child(local_row(
+            format!("{index}-{i}"),
+            location,
+            status.as_ref(),
+            cx,
+        ));
+    }
+
     let repo_ref = RepoRef {
         id: repo.id,
         full_name: repo.full_name.clone(),
     };
-    let mut link_buttons = div().flex().flex_shrink_0().gap_2();
+    let local_ref = repo_ref.clone();
+    let mut link_buttons = div().flex().flex_shrink_0().gap_2().child(button(
+        ("github-repo-local", index),
+        "フォルダを追加",
+        cx,
+        move |v, cx| v.add_local(local_ref.clone(), cx),
+    ));
     if let Some(project) = linked.first().cloned() {
         let repo_id = repo.id;
         link_buttons = link_buttons.child(button(
             ("github-repo-unlink", index),
-            "解除",
+            "Backlog を解除",
             cx,
             move |v, cx| v.unlink(repo_id, &project, cx),
         ));
@@ -912,9 +1342,9 @@ fn repo_row(
     link_buttons = link_buttons.child(button(
         ("github-repo-link", index),
         if linked.is_empty() {
-            "関連付け"
+            "Backlog と関連付け"
         } else {
-            "付け替え"
+            "Backlog を付け替え"
         },
         cx,
         move |v, cx| v.start_linking(repo_ref.clone(), cx),
@@ -1039,40 +1469,84 @@ impl Render for MainView {
             }
             backlog = backlog.child(list);
         }
-        backlog = backlog
-            .child(
-                div()
-                    .pt_2()
-                    .text_color(rgb(COLOR_MUTED))
-                    .child("スペースを追加（登録済みのスペースを入れると API キーを置き換えます）"),
+        let row = |label: &'static str| {
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(div().w(px(110.)).flex_shrink_0().child(label))
+        };
+        let heading = |text: String| {
+            div()
+                .pt_2()
+                .text_color(rgb(COLOR_MUTED))
+                .child(SharedString::from(text))
+        };
+        let (id_hint, secret_hint) = if self.oauth_app_saved {
+            (
+                "保存済み（変えるときだけ入れる）",
+                "保存済み（変えるときだけ入れる）",
             )
+        } else {
+            (
+                "クリックして Ctrl+V で貼り付け",
+                "クリックして Ctrl+V で貼り付け",
+            )
+        };
+        backlog = backlog
+            .child(heading(
+                "スペースを追加（登録済みのスペースを入れると接続し直します）".into(),
+            ))
+            .child(row("スペース").child(self.input(
+                Field::Space,
+                "example.backlog.jp",
+                window,
+                cx,
+            )))
+            .child(heading(format!(
+                "ブラウザでログイン（OAuth）　リダイレクト先: {}",
+                backlog_oauth::REDIRECT_URI
+            )))
+            .child(row("client_id").child(self.input(Field::ClientId, id_hint, window, cx)))
             .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().w(px(90.)).child("スペース"))
-                    .child(self.input(Field::Space, "example.backlog.jp", window, cx))
+                row("client_secret")
+                    .child(self.input(Field::ClientSecret, secret_hint, window, cx))
+                    .child(button("backlog-connect", "接続", cx, |v, cx| {
+                        let space = v.space_input.clone();
+                        v.connect_backlog(&space, cx)
+                    })),
+            )
+            .child(heading("または API キーで登録".into()))
+            .child(
+                row("API キー")
+                    .child(self.input(Field::ApiKey, "クリックして Ctrl+V で貼り付け", window, cx))
                     .child(button(
                         "backlog-open-api",
                         "API キーを発行",
                         cx,
                         |v, cx| v.open_backlog_api_page(cx),
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().w(px(90.)).child("API キー"))
-                    .child(self.input(Field::ApiKey, "クリックして Ctrl+V で貼り付け", window, cx))
+                    ))
                     .child(button("backlog-save", "登録して確認", cx, |v, cx| {
                         v.save_backlog(cx)
                     })),
             );
-        if self.backlog_adding {
-            backlog = backlog.child(div().child("API キーを確かめています…"));
+        match &self.backlog_adding {
+            BacklogAdding::Idle => {}
+            BacklogAdding::CheckingKey => {
+                backlog = backlog.child(div().child("API キーを確かめています…"));
+            }
+            BacklogAdding::WaitingBrowser(_) => {
+                backlog = backlog.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child("ブラウザで開いたページで許可してください…")
+                        .child(button("backlog-cancel", "やめる", cx, |v, _| {
+                            v.cancel_backlog_login()
+                        })),
+                );
+            }
         }
         if let Some(note) = &self.backlog_note {
             backlog = backlog.child(
@@ -1086,6 +1560,10 @@ impl Render for MainView {
         div()
             .id("root")
             .overflow_y_scroll()
+            // 一覧が受け持ったホイールは、ここまで届かない
+            .on_scroll(
+                cx.listener(|view, _: &ScrollEvent, _, _| view.wheel.page_scrolled(Instant::now())),
+            )
             .flex()
             .flex_col()
             .gap_4()
@@ -1094,6 +1572,7 @@ impl Render for MainView {
             .bg(rgb(COLOR_BG))
             .text_color(rgb(COLOR_TEXT))
             .child(claude)
+            .child(self.gateway_section(cx))
             .child(github)
             .child(backlog)
     }

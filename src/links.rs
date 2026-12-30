@@ -7,11 +7,11 @@
 //! 保存先は `%APPDATA%\project-bridge\links.json`。秘密情報ではないが、組織名などが入るので
 //! リポジトリの中には置かない。
 
-use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+
+use crate::store;
 
 /// 保存ファイルの形の版（形を変えたら上げて、読むときに移し替える）
 const FILE_VERSION: u32 = 1;
@@ -93,6 +93,11 @@ impl Links {
             .map(|l| &l.repo)
     }
 
+    /// 関連付けのあるリポジトリ（重複することがある）
+    pub fn repos(&self) -> impl Iterator<Item = &RepoRef> {
+        self.links.iter().map(|l| &l.repo)
+    }
+
     /// 関連付ける。`cardinality` が 1:1 なら、そのリポジトリとそのプロジェクトの古い組を外す
     pub fn link(&mut self, repo: RepoRef, project: ProjectRef, cardinality: Cardinality) {
         match cardinality {
@@ -114,10 +119,9 @@ impl Links {
 
     /// 保存ファイルを読む（なければ空）
     pub fn load_from(path: &Path) -> Result<Self, String> {
-        let text = match fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(format!("関連付けを読めません（{e}）")),
+        let text = store::read(path).map_err(|e| format!("関連付けを読めません（{e}）"))?;
+        let Some(text) = text else {
+            return Ok(Self::default());
         };
         let file: LinksFile = serde_json::from_str(&text)
             .map_err(|e| format!("関連付けのファイルが壊れています（{e}）"))?;
@@ -130,42 +134,33 @@ impl Links {
         Ok(Self { links: file.links })
     }
 
-    /// 保存ファイルに書く。書きかけで壊れないよう、別のファイルに書いてから置き換える
+    /// 保存ファイルに書く
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
         let file = LinksFile {
             version: FILE_VERSION,
             links: self.links.clone(),
         };
         let json = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir).map_err(|e| format!("保存先を作れません（{e}）"))?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, json).map_err(|e| format!("関連付けを保存できません（{e}）"))?;
-        fs::rename(&tmp, path).map_err(|e| format!("関連付けを保存できません（{e}）"))
+        store::write(path, &json).map_err(|e| format!("関連付けを保存できません（{e}）"))
     }
 }
 
-/// 既定の保存先（`%APPDATA%\project-bridge\links.json`）
-pub fn default_path() -> Result<PathBuf, String> {
-    let appdata = std::env::var_os("APPDATA").ok_or("APPDATA が設定されていません")?;
-    Ok(PathBuf::from(appdata)
-        .join("project-bridge")
-        .join("links.json"))
-}
+const FILE_NAME: &str = "links.json";
 
 /// 既定の保存先から読む
 pub fn load() -> Result<Links, String> {
-    Links::load_from(&default_path()?)
+    Links::load_from(&store::path(FILE_NAME)?)
 }
 
 /// 既定の保存先に書く
 pub fn save(links: &Links) -> Result<(), String> {
-    links.save_to(&default_path()?)
+    links.save_to(&store::path(FILE_NAME)?)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     fn repo(id: u64) -> RepoRef {

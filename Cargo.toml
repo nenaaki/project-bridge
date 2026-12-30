@@ -2,6 +2,8 @@
 name = "project-bridge"
 version = "0.1.0"
 edition = "2024"
+# 中継コマンド（src/bin/project-bridge-mcp.rs）もあるので、cargo run で起動するほうを決めておく
+default-run = "project-bridge"
 
 [dependencies]
 # GUI（Zed の GPUI）。Windows だけが対象なので Linux 向けの既定の feature は外す
@@ -15,6 +17,19 @@ serde_json = "1"
 ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
 # Backlog の API キーを Windows の資格情報マネージャーに保存する
 keyring = { version = "3.6", features = ["windows-native"] }
+# Backlog の OAuth で、許可のページの URL を組み立て、戻ってきた URL を読む（GPUI が既に使っている版）
+url = "2"
+# Backlog の OAuth で、ログインごとの推測できない値（state）を作る（GPUI が既に使っている版）
+getrandom = "0.3"
+# Claude Code からの依頼を受ける名前付きパイプ（ポートを開かずに済む。GPUI が既に使っている版）
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+] }
 # タスクトレイ（通知領域）にアイコンを出して常駐する。Linux 用の既定 feature は外す
 tray-icon = { version = "0.28", default-features = false }
 # トレイのクリックを GPUI 側へ渡す非同期チャネル（GPUI が既に使っている版）

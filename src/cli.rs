@@ -1,4 +1,4 @@
-//! 外部の CLI（claude・gh）を、コンソール窓を出さずに呼ぶ。
+//! 外部の CLI（claude・gh・git・wsl）を、コンソール窓を出さずに呼ぶ。
 
 use std::io;
 use std::process::{Command, Output};
@@ -52,7 +52,12 @@ fn which_exe(program: &str) -> bool {
 
 /// 呼んで、終わるまで待つ
 pub fn run(program: &str, args: &[&str]) -> Result<Output, CliError> {
-    let output = command(program, args).output().map_err(|e| {
+    output(command(program, args))
+}
+
+/// 作った `Command` を呼んで、終わるまで待つ
+pub fn output(mut command: Command) -> Result<Output, CliError> {
+    let output = command.output().map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             CliError::NotFound
         } else {

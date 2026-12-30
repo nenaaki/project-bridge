@@ -2,15 +2,19 @@
 
 ## プロジェクト概要
 
-Windows 用のデスクトップアプリ（Rust）。アプリの目的は `<未設定>`（決まったらここに書く。推測で埋めない）。
+Windows 用のデスクトップアプリ（Rust）。アプリの目的は、GitHub・Backlog・ローカルリポジトリの関連付けをもとに、Claude Code へ必要な情報とツールを渡す **MCP ゲートウェイ**。
+
+進める順番（1 まで実装済み）: 1. 土台と Backlog の課題の読み取り → 2. okfast（OKF 文書の検索）→ 3. ほかの MCP サーバーの中継と、ツールごとの許可 → 4. 書き込み（アプリ側で確認してから）
 
 いまある機能（詳しくは README.md）:
 
 - タスクトレイに常駐する（ウィンドウを閉じてもトレイに残り、トレイの「終了」で終える）
 - Claude のサブスク（API ではなく claude.ai のアカウント）を使えるかを、Claude Code の CLI で確かめる
 - GitHub のログイン状態を gh CLI で確かめ、アクセスできるリポジトリの一覧を出す
-- Backlog のスペース（複数）に API キーで接続し、キーを Windows の資格情報マネージャーに保存する
+- Backlog のスペース（複数）に OAuth 2.0 か API キーで接続し、認証情報を Windows の資格情報マネージャーに保存する（API キーは使えなくなる見込みのため OAuth を加えた）
 - GitHub のリポジトリと Backlog のプロジェクトを関連付ける（いまは 1:1。あとで多対多にする見込みなので、データは組の並びで持ち、`links::CARDINALITY` で切り替える）
+- GitHub のリポジトリに、この PC のローカルリポジトリ（Windows・WSL。1 つのリポジトリに複数可）を関連付け、ブランチや未コミットの変更を出す。git は読み取りだけに使う
+- Claude Code から MCP のツール（いまのプロジェクト・課題の一覧・課題の詳細）を使えるようにする。いまは読み取りだけ
 - 認証で WebView は使わない。ブラウザが要るときは標準ブラウザを開く
 
 ## GUI
@@ -27,7 +31,7 @@ Windows 用のデスクトップアプリ（Rust）。アプリの目的は `<�
 - Rust **1.100**（edition 2024）。`rust-toolchain.toml` で固定している。gpui 0.3.0 が Rust 1.97 では未安定の機能を使うため
 - ターゲットは `x86_64-pc-windows-gnu`。リンクと `windres`（gpui のマニフェスト埋め込み）に WinLibs（MinGW-w64）を使う
 - ビルドには Windows SDK（10.0.26100）の `fxc.exe` が要る（gpui の描画部分がシェーダーをコンパイルするため）。ないと `Failed to find the Windows SDK` で止まる
-- 実行時に `claude`（Claude Code）と `gh`（GitHub CLI）を呼ぶ
+- 実行時に `claude`（Claude Code）・`gh`（GitHub CLI）・`git`・`wsl`（WSL のリポジトリがあるときだけ）を呼ぶ
 - Windows 11。シェルは PowerShell が主、Bash（Git Bash）も使える
 - `cargo` を複数同時に起動すると、rustup のツールチェーンのインストールがぶつかって壊れることがある。壊れたら README の「困ったとき」の手順で入れ直す
 
@@ -35,12 +39,22 @@ Windows 用のデスクトップアプリ（Rust）。アプリの目的は `<�
 
 ```
 src/
+  lib.rs           # アプリと中継コマンドの共通部分（ipc・mcp）
+  ipc.rs           # アプリと中継コマンドのやり取り（名前付きパイプ）
+  mcp.rs           # MCP のやり取り（標準入出力）とツールの一覧
+  bin/project-bridge-mcp.rs  # 中継コマンド（Claude Code が起動する）
+  gateway.rs       # ツールの依頼を受けて実行する。いまのプロジェクトを決める
+  backlog_issues.rs # Backlog の課題を読んで文章にする
   main.rs          # 入口。画面（GPUI のビュー）、ウィンドウの開閉、トレイとのつなぎ込み
   tray.rs          # タスクトレイのアイコンとメニュー
   claude_auth.rs   # Claude のサブスクの確認（claude auth status）
   github_auth.rs   # GitHub のログイン状態・ブラウザログイン・リポジトリ一覧（gh）
-  backlog.rs       # Backlog の API キーの確認と保存（複数スペース）・プロジェクト一覧
+  backlog.rs       # Backlog の接続の確認と認証情報の保存（複数スペース）・プロジェクト一覧
+  backlog_oauth.rs # Backlog の OAuth 2.0 のログイン（許可の受け取り・トークンの発行と更新）
   links.rs         # リポジトリ ↔ Backlog プロジェクトの関連付け（%APPDATA%\project-bridge\links.json）
+  local_repos.rs   # ローカルリポジトリ（Windows・WSL）の関連付けと状態（%APPDATA%\project-bridge\local_repos.json）
+  scroll.rs        # ホイールで、画面全体と中の一覧のどちらを動かすかを決める
+  store.rs         # 設定ファイル（%APPDATA%\project-bridge）の読み書きの共通処理
   cli.rs           # 外部コマンドを、コンソール窓を出さずに呼ぶ共通処理
 target/            # ビルド成果物（Git 管理外）
 ```
@@ -50,7 +64,12 @@ target/            # ビルド成果物（Git 管理外）
 - 外部コマンドは `cli.rs` の `cli::run` / `cli::command` で呼ぶ（コンソール窓を出さない。`claude.cmd` のようなバッチファイルは `cmd /C` で呼ぶ）
 - CLI の呼び出しや通信など時間のかかる処理は、UI スレッドで行わない。`MainView::run_in_background` で裏のスレッドに回す
 - 資格情報マネージャーを使うテストは、サービス名が `project-bridge-test` になる（`#[cfg(test)]`）。アプリ本来の登録（`project-bridge`）には触れない
-- 秘密情報でない設定（関連付けなど）は `%APPDATA%\project-bridge\` に JSON で保存する。テストは一時フォルダに書き、`links::load` / `links::save`（本物の保存先）は使わない
+- 秘密情報でない設定（関連付けなど）は `%APPDATA%\project-bridge\` に JSON で保存する。テストは一時フォルダに書き、`links::load` / `links::save`・`local_repos::load` / `local_repos::save`（本物の保存先）は使わない
+- MCP のためにポートを開かない。中継コマンドは MCP のやり取りだけを受け持ち、認証情報やツールの中身は持たせない（`gateway.rs` に置く）
+- ツールを足すときは `mcp.rs` の `tools` と `gateway.rs` の `handle` の両方に書く。いまのプロジェクトに関連付けたもの以外には触れさせない
+- パイプのやり取りの形を変えたら `ipc.rs` の `VERSION` を上げる
+- WSL のリポジトリには WSL の中の git を使う（`local_repos::Location`）。止まっている WSL を、利用者の操作なしに起動しない
+- WSL が要るテストは `#[ignore]` にする。`local_repos.rs` を変えたら `cargo test -- --include-ignored` で動かす
 - 関連付けはリポジトリ・プロジェクトとも ID で持つ（名前は表示用の控え）。保存形式を変えるときは `links.rs` の `FILE_VERSION` を上げる
 
 ## よく使うコマンド
