@@ -10,6 +10,7 @@ use project_bridge::ipc::{self, Request, Response};
 use serde::Deserialize;
 
 use crate::backlog_issues;
+use crate::knowledge;
 use crate::links::{self, Links, ProjectRef, RepoRef};
 use crate::local_repos::{self, LocalRepos, Location};
 
@@ -64,6 +65,7 @@ fn handle(request: Request) -> Response {
     let current = current_project(Path::new(&request.folder))?;
     match request.tool.as_str() {
         "current_project" => Ok(current.describe()),
+        "project_status" => Ok(current.status()),
         "backlog_issues" => {
             let options = arguments(request.arguments)?;
             current.for_each_project(|project| backlog_issues::list(project, &options))
@@ -108,6 +110,39 @@ impl CurrentProject {
             text.push_str(&format!("\nBacklog: {} {}（{}）", p.key, p.name, p.space));
         }
         text
+    }
+
+    /// 状態を判断するための事実を集める。評価はしない。
+    /// 一部が取れなくても、ほかは返す
+    fn status(&self) -> String {
+        let (code, knowledge, backlog) = std::thread::scope(|scope| {
+            let code = scope.spawn(|| self.code_status());
+            let knowledge = scope.spawn(|| knowledge::describe(&self.location));
+            let backlog = self.for_each_project(backlog_issues::summary);
+            (code.join(), knowledge.join(), backlog)
+        });
+        let panicked = |_| Err("内部のエラー".to_string());
+        let mut text = self.describe();
+        for (title, result) in [
+            ("コード", code.unwrap_or_else(panicked)),
+            ("ナレッジ", knowledge.unwrap_or_else(panicked)),
+            ("Backlog", backlog),
+        ] {
+            let body = result.unwrap_or_else(|e| format!("取れなかった: {e}"));
+            text.push_str(&format!("\n\n## {title}\n{body}"));
+        }
+        text
+    }
+
+    fn code_status(&self) -> Response {
+        let status = local_repos::check(&self.location, true).message();
+        let last = self
+            .location
+            .git(&["log", "-1", "--format=%cs"])
+            .map_or_else(|_| "なし".to_string(), |date| date.trim().to_string());
+        Ok(format!(
+            "{status}（リモートとの差は、最後に fetch した時点のもの）\n最後のコミット: {last}"
+        ))
     }
 
     /// 関連付けたプロジェクトそれぞれで `work` を行い、結果をつなげる

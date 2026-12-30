@@ -29,6 +29,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_Pipes",
+    "Win32_System_SystemInformation",
 ] }
 # タスクトレイ（通知領域）にアイコンを出して常駐する。Linux 用の既定 feature は外す
 tray-icon = { version = "0.28", default-features = false }

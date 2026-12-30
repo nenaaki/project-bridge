@@ -8,6 +8,7 @@ mod claude_auth;
 mod cli;
 mod gateway;
 mod github_auth;
+mod knowledge;
 mod links;
 mod local_repos;
 mod scroll;

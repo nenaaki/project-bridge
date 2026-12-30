@@ -115,6 +115,81 @@ pub fn list(project: &ProjectRef, options: &ListOptions) -> Result<String, Strin
     Ok(format_list(project, &issues, total.count, options.offset))
 }
 
+/// 状態ごとの課題の数・期限切れの数・最後に更新された課題
+pub fn summary(project: &ProjectRef) -> Result<String, String> {
+    let space = &project.space;
+    let project_id = ("projectId[]", project.id.to_string());
+    let count = |filter: Vec<(&str, String)>| -> Result<u64, String> {
+        let mut query = vec![project_id.clone()];
+        query.extend(filter);
+        backlog::get_json::<Count>(space, "/api/v2/issues/count", &query).map(|c| c.count)
+    };
+
+    let path = format!("/api/v2/projects/{}/statuses", project.id);
+    let statuses: Vec<Named> = backlog::get_json(space, &path, &[])?;
+    let mut counts = Vec::new();
+    for status in &statuses {
+        let number = count(vec![("statusId[]", status.id.to_string())])?;
+        counts.push(format!("{} {number}", status.name));
+    }
+
+    // 期限が今日のものは、まだ期限切れではない
+    let mut overdue: Vec<(&str, String)> = statuses
+        .iter()
+        .filter(|s| s.id != STATUS_CLOSED)
+        .map(|s| ("statusId[]", s.id.to_string()))
+        .collect();
+    overdue.push(("dueDateUntil", yesterday()));
+    let overdue = count(overdue)?;
+
+    let latest: Vec<Issue> = backlog::get_json(
+        space,
+        "/api/v2/issues",
+        &[
+            project_id.clone(),
+            ("sort", "updated".to_string()),
+            ("order", "desc".to_string()),
+            ("count", "1".to_string()),
+        ],
+    )?;
+    let latest = latest.first().map_or("なし".to_string(), |issue| {
+        format!("{}（{}）", date(&issue.updated), issue.issue_key)
+    });
+    Ok(format!(
+        "{} {}\n状態ごとの課題数: {}\n期限切れ（完了以外）: {overdue}\n最後に更新された課題: {latest}",
+        project.key,
+        project.name,
+        counts.join("、"),
+    ))
+}
+
+/// この PC の日付での昨日（`2026-01-02` の形）
+fn yesterday() -> String {
+    let mut now = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+    // SAFETY: now は書き込める有効な領域
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut now) };
+    previous_day(now.wYear.into(), now.wMonth.into(), now.wDay.into())
+}
+
+fn previous_day(year: u32, month: u32, day: u32) -> String {
+    let (year, month, day) = match (month, day) {
+        (1, 1) => (year - 1, 12, 31),
+        (_, 1) => {
+            let leap =
+                year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+            let last = match month - 1 {
+                2 if leap => 29,
+                2 => 28,
+                4 | 6 | 9 | 11 => 30,
+                _ => 31,
+            };
+            (year, month - 1, last)
+        }
+        _ => (year, month, day - 1),
+    };
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 /// 課題 1 件の詳細とコメント
 pub fn detail(project: &ProjectRef, key: &str) -> Result<String, String> {
     let key = key.trim().to_ascii_uppercase();
@@ -296,6 +371,15 @@ mod tests {
                 "created":"2026-01-01T00:00:00Z","updated":"2026-01-02T00:00:00Z"}"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn finds_previous_day() {
+        assert_eq!(previous_day(2026, 12, 30), "2026-12-29");
+        assert_eq!(previous_day(2027, 1, 1), "2026-12-31");
+        assert_eq!(previous_day(2026, 3, 1), "2026-02-28");
+        assert_eq!(previous_day(2028, 3, 1), "2028-02-29");
+        assert_eq!(previous_day(2026, 5, 1), "2026-04-30");
     }
 
     #[test]

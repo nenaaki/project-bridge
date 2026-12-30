@@ -11,6 +11,7 @@
 //! Backlog との関連付け（`links.json`）とは分ける。
 
 use std::path::{Path, PathBuf};
+use std::process::Output;
 
 use serde::{Deserialize, Serialize};
 
@@ -87,8 +88,25 @@ impl Location {
         }
     }
 
-    /// この場所で git を呼び、標準出力を返す
-    fn git(&self, args: &[&str]) -> Result<String, String> {
+    /// この場所で git を呼び、標準出力を返す（UI スレッドでは呼ばない）
+    pub fn git(&self, args: &[&str]) -> Result<String, String> {
+        succeeded(self.git_output(args)?)
+    }
+
+    /// この場所で `git grep` を呼ぶ。見つからなければ空を返す
+    pub fn git_grep(&self, args: &[&str]) -> Result<String, String> {
+        // 日本語のファイル名を \343 のような形にせず、そのまま出させる
+        let mut full = vec!["-c", "core.quotePath=false", "grep", "--no-color"];
+        full.extend(args);
+        let output = self.git_output(&full)?;
+        // git grep は、見つからないと何も出さずに 1 で終わる
+        if output.status.code() == Some(1) && output.stderr.is_empty() {
+            return Ok(String::new());
+        }
+        succeeded(output)
+    }
+
+    fn git_output(&self, args: &[&str]) -> Result<Output, String> {
         let (program, mut full) = match self {
             Self::Windows { path } => ("git", vec!["-C", path]),
             // --exec はシェルを通さないので、パスに記号があってもそのまま渡る
@@ -100,7 +118,7 @@ impl Location {
         // 状態を見るだけなので、作業中の git とぶつかるロックを取らせない
         full.push("--no-optional-locks");
         full.extend(args);
-        run(program, &full)
+        output(program, &full)
     }
 }
 
@@ -118,13 +136,21 @@ fn wsl_location(text: &str) -> Option<Location> {
 }
 
 fn run(program: &str, args: &[&str]) -> Result<String, String> {
+    succeeded(output(program, args)?)
+}
+
+fn output(program: &str, args: &[&str]) -> Result<Output, String> {
     let mut command = cli::command(program, args);
     // wsl.exe 自身のメッセージは、指定しないと UTF-16 で出る
     command.env("WSL_UTF8", "1");
-    let output = cli::output(command).map_err(|e| match e {
+    cli::output(command).map_err(|e| match e {
         CliError::NotFound => format!("{program} コマンドが見つかりません"),
         CliError::Spawn(e) => format!("{program} を起動できません（{e}）"),
-    })?;
+    })
+}
+
+/// 成功していれば標準出力を、失敗していればその理由を返す
+fn succeeded(output: Output) -> Result<String, String> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     if output.status.success() {
         return Ok(stdout.into_owned());

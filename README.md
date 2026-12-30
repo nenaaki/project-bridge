@@ -11,7 +11,7 @@ GitHub・Backlog・ローカルリポジトリの関連付けをもとに、Clau
 | **Backlog** | Backlog API（`/api/v2/users/myself`） | OAuth 2.0（標準ブラウザで許可する）か、個人の API キー |
 
 > [!NOTE]
-> MCP ゲートウェイは作り始めたところです。いま Claude Code から使えるのは、いまのプロジェクトの確認と、Backlog の課題を読むツールだけです（書き込みはできません）。
+> MCP ゲートウェイは作り始めたところです。いま Claude Code から使えるのは、いまのプロジェクトとその状態の確認と、Backlog の課題を読むツールだけです（書き込みはできません）。
 
 ## 目次
 
@@ -223,6 +223,7 @@ GitHub にアクセスできると、GitHub の欄に「アクセスできるリ
 | ツール | 返すもの |
 |---|---|
 | `current_project` | 開いているフォルダに対応する GitHub のリポジトリと Backlog のプロジェクト |
+| `project_status` | プロジェクトの状態を判断するための事実（下を参照） |
 | `backlog_issues` | 課題の一覧。語・完了を含むか・自分の担当だけ、で絞り込める |
 | `backlog_issue` | 課題 1 件の詳細と、新しいコメント（最大 20 件） |
 
@@ -233,6 +234,26 @@ GitHub にアクセスできると、GitHub の欄に「アクセスできるリ
 - 登録を消すときは `claude mcp remove --scope user project-bridge` を実行します。
 
 仕組み：Claude Code が `project-bridge-mcp.exe` を起動し、それが常駐しているアプリに Windows の名前付きパイプで依頼します。パイプにつなげるのは、アプリを動かしている本人だけです。
+
+#### プロジェクトの状態（`project_status`）
+
+状態を判断するための事実だけを返します。「遅れている」のような評価はせず、判断は Claude に任せます。一部が取れなくても、その理由を添えてほかは返します。
+
+| 種類 | 返す事実 |
+|---|---|
+| コード | ブランチ、未コミットの変更の数、リモートとの差（最後に fetch した時点のもの）、最後のコミットの日 |
+| ナレッジ | OKF のバンドルの場所・版・ページ数・最後の更新日、原本との接続 |
+| Backlog | 状態ごとの課題数、期限切れの数（完了以外）、最後に更新された課題 |
+
+- ナレッジとして数えるのは、Git で管理している `.md` のうち `type` のあるものです。`okf_version` を宣言した `index.md` のあるフォルダを、1 つのバンドルとします。
+- 原本（共有フォルダの資料など）とつながっているかは、バンドルの `index.md` の先頭に書きます。project-bridge は読むだけです。書いていなければ「宣言なし」と返します。
+
+```yaml
+---
+okf_version: "0.3"
+x-project-sources: detached   # connected: 接続中 ／ detached: 切り離し済み（原本が見つからなくても正常）
+---
+```
 
 ### Backlog に接続する
 
@@ -323,6 +344,7 @@ src/
   bin/project-bridge-mcp.rs  # 中継コマンド（Claude Code が起動する）
   gateway.rs       # ツールの依頼を受けて実行する。いまのプロジェクトを決める
   backlog_issues.rs # Backlog の課題を読んで文章にする
+  knowledge.rs     # リポジトリのナレッジ（OKF）の事実を集める
   main.rs          # 入口。画面（GPUI のビュー）、ウィンドウの開閉、トレイとのつなぎ込み
   tray.rs          # タスクトレイのアイコンとメニュー
   claude_auth.rs   # Claude のサブスクを確かめる（claude auth status）
