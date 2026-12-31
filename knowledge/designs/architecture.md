@@ -27,7 +27,7 @@ project-bridge.exe … タスクトレイに常駐するアプリ
 
 | 役割 | ファイル |
 |---|---|
-| 2 つの実行ファイルの共通部分 | `ipc.rs`（パイプ）、`mcp.rs`（MCP のやり取りとツールの一覧） |
+| 2 つの実行ファイルの共通部分 | `ipc.rs`（パイプ）、`instance.rs`（二重起動の防止と、中継コマンドからの起動）、`mcp.rs`（MCP のやり取りとツールの一覧） |
 | 中継コマンド | `bin/project-bridge-mcp.rs` |
 | ツールの実行 | `gateway/`（いまの案件を決め、返事を作る）、`knowledge.rs`、`issue_text.rs` |
 | サービスごとの通信と認証 | `claude/`、`github/`（問い合わせは `api.rs` に集め、読むだけ）、`backlog/` |

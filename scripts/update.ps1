@@ -26,13 +26,12 @@ try {
 }
 
 New-Item -ItemType Directory -Force $install | Out-Null
-Get-Process project-bridge -ErrorAction SilentlyContinue | Where-Object Path -eq $app | ForEach-Object {
-    Stop-Process -Id $_.Id -Confirm:$false
-    $_.WaitForExit()
-}
+# 名前を変えると見分けられなくなるので、先に調べておく
+$running = @(Get-Process project-bridge -ErrorAction SilentlyContinue | Where-Object Path -eq $app)
 
 # 動いている exe は上書きできないが、名前は変えられる。Claude Code が使用中の中継コマンドは、
-# 名前を変えて残し、使い終わったあとの実行で消す
+# 名前を変えて残し、使い終わったあとの実行で消す。
+# アプリは、置き換えてから止める。先に止めると、その間に呼ばれた中継コマンドが古い版を起動してしまう
 Get-ChildItem $install -Filter 'project-bridge*.old' | Remove-Item -Force -ErrorAction SilentlyContinue
 foreach ($name in $names) {
     $target = Join-Path $install $name
@@ -40,6 +39,10 @@ foreach ($name in $names) {
         Rename-Item $target "$name.$(Get-Date -Format yyyyMMddHHmmssfff).old"
     }
     Copy-Item (Join-Path $built $name) $target
+}
+$running | ForEach-Object {
+    Stop-Process -Id $_.Id -Confirm:$false
+    $_.WaitForExit()
 }
 Get-ChildItem $install -Filter 'project-bridge*.old' | Remove-Item -Force -ErrorAction SilentlyContinue
 

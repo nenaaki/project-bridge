@@ -1,10 +1,11 @@
 //! Claude Code から MCP サーバーとして起動される中継コマンド。
 //!
 //! MCP のやり取りは標準入出力で行い、ツールの実行は常駐している project-bridge に名前付きパイプで頼む。
-//! 認証情報はここでは扱わない。
+//! 動いていなければ、ツールが呼ばれたときに起動する。認証情報はここでは扱わない。
 
 use std::io;
 
+use project_bridge::instance;
 use project_bridge::ipc::{self, Request};
 use project_bridge::mcp;
 
@@ -32,6 +33,7 @@ fn main() -> io::Result<()> {
                 arguments,
                 folder: folder.clone(),
             },
+            || instance::start_app(|| ipc::is_listening(&pipe)),
         )
     })
 }
