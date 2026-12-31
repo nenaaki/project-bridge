@@ -1,0 +1,1540 @@
+//! 案件の画面。上で案件を選び、Backlog・GitHub・この PC のつながりを図で示す。
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Instant;
+
+use gpui::{
+    App, Bounds, Canvas, ClickEvent, Context, CursorStyle, Div, ElementId, ExternalPaths,
+    MouseMoveEvent, PathBuilder, PathPromptOptions, Pixels, Point, SharedString, Stateful, Window,
+    canvas, div, point, prelude::*, px, rgb,
+};
+
+use crate::backlog::{self, Project};
+use crate::case_drag::{DragLabel, Dragged, Item};
+use crate::case_map::{self, BOX_HEIGHT, COLUMN_GAP, Curve, Motion, Position};
+use crate::cases::{self, Case, Cases, Link, ProjectRef, RepoRef};
+use crate::github_auth::Repo;
+use crate::knowledge::Sources;
+use crate::local_repos::{LocalStatus, Location};
+use crate::text_input::InputEvent;
+use crate::{
+    COLOR_BUTTON, COLOR_FOCUS, COLOR_INPUT, COLOR_LINK, COLOR_MUTED, COLOR_NG, COLOR_OK,
+    COLOR_PANEL, COLOR_TEXT, LocalInfo, MainView, ProjectList, RepoList, badge, button,
+    button_with_window,
+};
+
+/// 箱の枠の色（どの列のものかを示す）
+const COLOR_BACKLOG: u32 = 0x9b8cf0;
+const COLOR_GITHUB: u32 = 0x3fb99a;
+const COLOR_PC: u32 = 0x80848e;
+const COLOR_LINE: u32 = 0x80848e;
+/// つなげられる箱と、いま落とせる箱の地の色
+const COLOR_TARGET: u32 = 0x1d3346;
+const COLOR_OVER: u32 = 0x2b5173;
+/// 線を選べる、線からの距離
+const LINE_REACH: f32 = 8.;
+/// 箱の上端から、共有フォルダの線を出す高さ（作業場所の線と重ならないように下げる）
+const SHARE_LINE_Y: f32 = BOX_HEIGHT - 14.;
+/// 図の幅の下限（これより狭いウィンドウでは、右側が切れる）
+const MIN_MAP_WIDTH: f32 = 620.;
+/// 画面の端から図までの余白（左右の合計）
+const MAP_MARGIN: f32 = 80.;
+
+/// 案件に足すものを選んでいるか
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Picking {
+    Project,
+    Repo,
+}
+
+/// 案件の画面の状態
+#[derive(Default)]
+pub struct CaseScreen {
+    pub selected: Option<u64>,
+    pub picking: Option<Picking>,
+    /// 名前を変えている
+    pub renaming: bool,
+    /// 削除してよいかを確かめている
+    pub deleting: bool,
+    /// 注意（保存できなかった、フォルダを加えられなかったなど）
+    pub note: Option<String>,
+    /// ドラッグしているもの
+    pub dragging: Option<Item>,
+    /// 押して選んだ、つなぐ元の箱
+    pub connecting: Option<Item>,
+    /// 押して選んだ線
+    pub selected_link: Option<Link>,
+    /// マウスの下にある線
+    hovered_link: Option<Link>,
+    /// 図の左上の、ウィンドウの中での位置（マウスの位置から線を探すため）
+    map_origin: Rc<Cell<Point<Pixels>>>,
+    /// ドラッグしている図の箱の左上（選ぶ欄からのドラッグなら None）
+    drag_start: Rc<Cell<Option<Position>>>,
+    /// 並べ直したときの箱の動き
+    motion: Rc<RefCell<Motion>>,
+}
+
+/// 図の線。利用者がつないだものだけが `link` を持ち、選んで外せる
+#[derive(Clone)]
+struct MapLine {
+    curve: Curve,
+    dashed: bool,
+    link: Option<Link>,
+}
+
+/// 図の箱 1 つに出すもの
+struct Card {
+    title: String,
+    /// 題がパスか（長いときに、末尾のフォルダ名が残るよう先頭を省く）
+    is_path: bool,
+    detail: String,
+    detail_color: u32,
+    border: u32,
+    links: Vec<Stateful<Div>>,
+}
+
+impl MainView {
+    /// いま出している案件（選んでいなければ先頭）
+    pub fn current_case(&self) -> Option<&Case> {
+        self.screen
+            .selected
+            .and_then(|id| self.cases.get(id))
+            .or_else(|| self.cases.iter().next())
+    }
+
+    /// 設定を読めていないときは、元のファイルを上書きしないよう変更を断る
+    pub fn refuse_when_broken(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.cases_broken {
+            self.screen.note = Some(
+                "設定のファイルを読めていないので、変更できません。ファイルを直してから起動し直してください"
+                    .into(),
+            );
+            cx.notify();
+        }
+        self.cases_broken
+    }
+
+    /// 案件を変えて保存する
+    pub fn edit_cases(&mut self, edit: impl FnOnce(&mut Cases), cx: &mut Context<Self>) {
+        if self.refuse_when_broken(cx) {
+            return;
+        }
+        edit(&mut self.cases);
+        self.screen.note = cases::save(&self.cases).err();
+        cx.notify();
+    }
+
+    /// 選びかけ・入力しかけのものをやめる
+    fn close_forms(&mut self) {
+        self.screen.picking = None;
+        self.screen.renaming = false;
+        self.screen.deleting = false;
+        self.screen.note = None;
+        self.screen.connecting = None;
+        self.screen.selected_link = None;
+    }
+
+    fn select_case(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.close_forms();
+        self.screen.selected = Some(id);
+        cx.notify();
+    }
+
+    fn add_case(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_forms();
+        let mut added = None;
+        self.edit_cases(|cases| added = Some(cases.add("新しい案件")), cx);
+        if added.is_some() {
+            self.screen.selected = added;
+            self.start_rename(window, cx);
+        }
+    }
+
+    fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.current_case().map(|c| c.name.clone()) else {
+            return;
+        };
+        self.screen.picking = None;
+        self.screen.deleting = false;
+        self.screen.renaming = true;
+        self.name_input
+            .update(cx, |input, cx| input.start(&name, window, cx));
+        cx.notify();
+    }
+
+    fn finish_rename(&mut self, cx: &mut Context<Self>) {
+        let name = self.name_input.read(cx).value().trim().to_string();
+        let Some(id) = self.current_case().map(|c| c.id) else {
+            return;
+        };
+        if name.is_empty() {
+            self.screen.note = Some("案件の名前を入れてください".into());
+            cx.notify();
+            return;
+        }
+        self.screen.renaming = false;
+        self.edit_cases(|cases| cases.rename(id, &name), cx);
+    }
+
+    /// 名前の入力欄で起きたことを受ける
+    pub fn on_name_input(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
+        match event {
+            InputEvent::Changed => {}
+            InputEvent::Submitted => self.finish_rename(cx),
+            InputEvent::Cancelled => {
+                self.screen.renaming = false;
+                cx.notify();
+            }
+        }
+    }
+
+    /// 絞り込みの入力欄で起きたことを受ける
+    pub fn on_filter_input(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
+        if matches!(event, InputEvent::Cancelled) {
+            self.screen.picking = None;
+        }
+        cx.notify();
+    }
+
+    fn delete_case(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.current_case().map(|c| c.id) else {
+            return;
+        };
+        self.close_forms();
+        self.screen.selected = None;
+        self.edit_cases(|cases| cases.remove(id), cx);
+    }
+
+    fn start_picking(&mut self, picking: Picking, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_forms();
+        self.screen.picking = Some(picking);
+        self.filter_input
+            .update(cx, |input, cx| input.start("", window, cx));
+        if picking == Picking::Project && matches!(self.projects, ProjectList::NotLoaded) {
+            self.load_projects(cx);
+        }
+        cx.notify();
+    }
+
+    /// 登録した Backlog のスペースごとに、プロジェクトの一覧を取る
+    fn load_projects(&mut self, cx: &mut Context<Self>) {
+        let spaces: Vec<String> = match &self.backlog {
+            Some(Ok(spaces)) => spaces.iter().map(|s| s.space.clone()).collect(),
+            _ => Vec::new(),
+        };
+        self.projects = ProjectList::Loading;
+        Self::run_in_background(
+            cx,
+            move || {
+                spaces
+                    .into_iter()
+                    .map(|space| {
+                        let result = backlog::list_projects(&space);
+                        (space, result)
+                    })
+                    .collect()
+            },
+            |view, result, _| view.projects = ProjectList::Loaded(result),
+        );
+        cx.notify();
+    }
+
+    fn choose_project(&mut self, project: ProjectRef, cx: &mut Context<Self>) {
+        if let Some(id) = self.current_case().map(|c| c.id) {
+            self.screen.picking = None;
+            self.edit_cases(|cases| cases.add_project(id, project), cx);
+        }
+    }
+
+    fn choose_repo(&mut self, repo: RepoRef, cx: &mut Context<Self>) {
+        if let Some(id) = self.current_case().map(|c| c.id) {
+            self.screen.picking = None;
+            self.edit_cases(|cases| cases.add_repo(id, repo), cx);
+        }
+    }
+
+    /// 共有フォルダを選んでもらい、案件に入れる（中は読まない）
+    fn add_share(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.current_case().map(|c| c.id) else {
+            return;
+        };
+        self.close_forms();
+        let selected = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("追加する".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = selected.await;
+            this.update(cx, |view, cx| match result {
+                Ok(Ok(Some(paths))) => {
+                    for path in paths {
+                        let path = path.to_string_lossy().into_owned();
+                        view.put_share(id, &path, None, cx);
+                    }
+                    view.check_shares(cx);
+                }
+                Ok(Err(e)) => {
+                    view.screen.note = Some(format!("フォルダを選べません（{e}）"));
+                    cx.notify();
+                }
+                // やめた
+                _ => {}
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// 共有フォルダがあるかを確かめる（あるかどうかだけを見る）
+    pub fn check_shares(&mut self, cx: &mut Context<Self>) {
+        let shares: Vec<String> = self.cases.iter().flat_map(|c| c.shares.clone()).collect();
+        Self::run_in_background(
+            cx,
+            move || {
+                shares
+                    .into_iter()
+                    .map(|path| {
+                        let found = Path::new(&path).is_dir();
+                        (path, found)
+                    })
+                    .collect()
+            },
+            |view, found, _| view.share_found = found,
+        );
+    }
+
+    fn recheck_case(&mut self, cx: &mut Context<Self>) {
+        let Some(case) = self.current_case() else {
+            return;
+        };
+        let locations: Vec<Location> = case
+            .repos
+            .iter()
+            .flat_map(|r| self.locals.locations_of(r.id).cloned())
+            .collect();
+        for location in locations {
+            self.check_local(location, true, cx);
+        }
+        self.check_shares(cx);
+    }
+
+    /// 案件の画面
+    pub fn case_screen(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let mut screen = div().flex().flex_col().gap_4().child(self.case_tabs(cx));
+        let note = self.screen.note.as_ref().map(|note| {
+            div()
+                .text_color(rgb(COLOR_LINK))
+                .child(SharedString::from(note.clone()))
+        });
+        let Some(case) = self.current_case() else {
+            return screen.children(note).child(
+                div().text_color(rgb(COLOR_MUTED)).child(
+                    "案件がありません。「案件を追加」で作り、Backlog のプロジェクトとリポジトリを入れてください",
+                ),
+            );
+        };
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .rounded_lg()
+            .bg(rgb(COLOR_PANEL))
+            .child(self.case_header(case, cx))
+            .children(note);
+        if let Some(picking) = self.screen.picking {
+            panel = panel.child(self.picker(picking, case, cx));
+        }
+        panel = panel.child(self.case_map(case, window, cx));
+        screen = screen.child(panel);
+        screen
+    }
+
+    /// 案件を選ぶところ
+    fn case_tabs(&self, cx: &mut Context<Self>) -> Div {
+        let current = self.current_case().map(|c| c.id);
+        let mut tabs = div().flex().flex_wrap().items_center().gap_2();
+        for case in self.cases.iter() {
+            let id = case.id;
+            let selected = current == Some(id);
+            tabs = tabs.child(
+                div()
+                    .id(("case-tab", id))
+                    .max_w(px(260.))
+                    .truncate()
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(if selected { COLOR_BUTTON } else { COLOR_PANEL }))
+                    .bg(rgb(if selected { COLOR_PANEL } else { COLOR_INPUT }))
+                    .text_color(rgb(if selected { COLOR_TEXT } else { COLOR_MUTED }))
+                    .cursor_pointer()
+                    .child(SharedString::from(case.name.clone()))
+                    .drag_over::<Dragged>(move |style, dragged, _, _| {
+                        if !selected && matches!(dragged.item, Item::Repo(_)) {
+                            style.bg(rgb(COLOR_OVER))
+                        } else {
+                            style
+                        }
+                    })
+                    .on_drop(cx.listener(move |view, dragged: &Dragged, _, cx| {
+                        view.dropped_on_case(dragged, id, cx)
+                    }))
+                    .on_click(
+                        cx.listener(move |view, _: &ClickEvent, _, cx| view.select_case(id, cx)),
+                    ),
+            );
+        }
+        tabs.child(button_with_window(
+            "case-add",
+            "案件を追加",
+            cx,
+            |v, window, cx| v.add_case(window, cx),
+        ))
+    }
+
+    fn case_header(&self, case: &Case, cx: &mut Context<Self>) -> Div {
+        let header = div().flex().items_center().gap_2();
+        if self.screen.renaming {
+            return header
+                .child(div().flex_1().min_w_0().child(self.name_input.clone()))
+                .child(button("case-rename-ok", "決定", cx, |v, cx| {
+                    v.finish_rename(cx)
+                }))
+                .child(button("case-rename-cancel", "やめる", cx, |v, cx| {
+                    v.screen.renaming = false;
+                    cx.notify();
+                }));
+        }
+        if self.screen.deleting {
+            return header
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(SharedString::from(format!(
+                            "「{}」をこのアプリから消しますか？（リポジトリ・フォルダ・Backlog には触れません）",
+                            case.name
+                        ))),
+                )
+                .child(button("case-delete-ok", "消す", cx, |v, cx| v.delete_case(cx)))
+                .child(button("case-delete-cancel", "やめる", cx, |v, cx| {
+                    v.screen.deleting = false;
+                    cx.notify();
+                }));
+        }
+        header
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_lg()
+                    .child(SharedString::from(case.name.clone())),
+            )
+            .child(link("case-recheck", "再確認", cx, |v, _, cx| {
+                v.recheck_case(cx)
+            }))
+            .child(link(
+                "case-rename",
+                "名前を変える",
+                cx,
+                |v, window, cx| v.start_rename(window, cx),
+            ))
+            .child(link("case-delete", "案件を消す", cx, |v, _, cx| {
+                v.close_forms();
+                v.screen.deleting = true;
+                cx.notify();
+            }))
+    }
+
+    /// つながりの図
+    fn case_map(&self, case: &Case, window: &Window, cx: &mut Context<Self>) -> Div {
+        let repos: Vec<RepoView> = case.repos.iter().map(|r| self.repo_view(r)).collect();
+        // ナレッジのあるリポジトリがすべて切り離し済みなら、共有フォルダは要らない
+        let known: Vec<Sources> = repos.iter().filter_map(|r| r.sources).collect();
+        let detached = !known.is_empty() && known.iter().all(|s| *s == Sources::Detached);
+        let shares: &[String] = if detached { &[] } else { &case.shares };
+        let folder_counts: Vec<usize> = repos.iter().map(|r| r.locations.len()).collect();
+        let repo_index = |id: u64| case.repos.iter().position(|r| r.id == id);
+        let project_links: Vec<(usize, usize)> = case
+            .project_links
+            .iter()
+            .filter_map(|link| {
+                let project = case.projects.iter().position(|p| link.is_of(p))?;
+                Some((project, repo_index(link.repo_id)?))
+            })
+            .collect();
+        let share_links: Vec<(usize, usize)> = case
+            .share_links
+            .iter()
+            .filter_map(|link| {
+                let share = shares.iter().position(|s| *s == link.share)?;
+                Some((share, repo_index(link.repo_id)?))
+            })
+            .collect();
+        let width = (f32::from(window.viewport_size().width) - MAP_MARGIN).max(MIN_MAP_WIDTH);
+        let mut map = case_map::layout(&case_map::Input {
+            width,
+            projects: case.projects.len(),
+            repos: &folder_counts,
+            shares: shares.len(),
+            project_links: &project_links,
+            share_links: &share_links,
+        });
+        self.move_boxes(&mut map, case, &repos, shares, width, window);
+        let lines = map_lines(case, &repos, shares, &map);
+
+        let column = |title: &'static str, note: &'static str, add: Stateful<Div>| {
+            div()
+                .w(px(map.column_width))
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(div().flex_1().child(title))
+                        .child(add),
+                )
+                .child(div().text_xs().text_color(rgb(COLOR_MUTED)).child(note))
+        };
+        let headers = div()
+            .flex()
+            .gap(px(COLUMN_GAP))
+            .child(column(
+                "Backlog",
+                "課題と問答",
+                link("map-add-project", "＋ 追加", cx, |v, window, cx| {
+                    v.start_picking(Picking::Project, window, cx)
+                }),
+            ))
+            .child(column(
+                "GitHub",
+                "コードとナレッジ",
+                link("map-add-repo", "＋ 追加", cx, |v, window, cx| {
+                    v.start_picking(Picking::Repo, window, cx)
+                }),
+            ))
+            .child(column(
+                "この PC",
+                "人によって場所が違うもの",
+                link("map-add-share", "＋ 共有フォルダ", cx, |v, _, cx| {
+                    v.add_share(cx)
+                }),
+            ));
+
+        let mut canvas = self
+            .map_surface(lines, map.column_width, cx)
+            .w(px(width))
+            .h(px(map.height));
+        // 線の上に出す「外す」は、箱より手前に描く
+        let unlink = self.unlink_button(case, &repos, shares, &map, cx);
+        let place = |position: &Position, card: Card| map_box(position, map.column_width, card);
+
+        if case.projects.is_empty() {
+            canvas = canvas.child(place(
+                &map.projects[0],
+                Card::missing(
+                    "課題が未設定",
+                    "Backlog のプロジェクトを選んでください",
+                    link("map-first-project", "選ぶ", cx, |v, window, cx| {
+                        v.start_picking(Picking::Project, window, cx)
+                    }),
+                ),
+            ));
+        }
+        for (i, (project, position)) in case.projects.iter().zip(&map.projects).enumerate() {
+            let item = Item::Project(project.clone());
+            let card = place(position, project_card(i, case.id, project, cx));
+            canvas = canvas.child(self.item_box(("map-project", i), card, item, cx));
+        }
+
+        if repos.is_empty() {
+            canvas = canvas.child(place(
+                &map.repos[0],
+                Card::missing(
+                    "リポジトリが未設定",
+                    "GitHub のリポジトリを選んでください",
+                    link("map-first-repo", "選ぶ", cx, |v, window, cx| {
+                        v.start_picking(Picking::Repo, window, cx)
+                    }),
+                ),
+            ));
+        }
+        for (i, (repo, position)) in repos.iter().zip(&map.repos).enumerate() {
+            let item = Item::Repo(repo.repo.clone());
+            let card = place(position, repo_card(i, case.id, repo, cx));
+            canvas = canvas.child(self.item_box(("map-repo", i), card, item, cx));
+            let folders = &map.folders[i];
+            if repo.locations.is_empty() {
+                let target = repo.repo.clone();
+                let missing = place(
+                    &folders[0],
+                    Card::missing(
+                        "作業場所が未設定",
+                        "この PC のクローンを選ぶか、落としてください",
+                        link(("map-first-folder", i), "選ぶ", cx, move |v, _, cx| {
+                            v.add_local(target.clone(), cx)
+                        }),
+                    ),
+                );
+                canvas = canvas.child(takes_folders(missing, repo.repo.clone(), cx));
+            }
+            for (k, (location, position)) in repo.locations.iter().zip(folders).enumerate() {
+                let info = self.local_info.get(location);
+                canvas = canvas.child(place(
+                    position,
+                    folder_card(&format!("{i}-{k}"), location, info, cx),
+                ));
+            }
+        }
+
+        if detached {
+            canvas = canvas.child(place(
+                &map.shares[0],
+                Card {
+                    title: "原本とは切り離し済み".into(),
+                    is_path: false,
+                    detail: "ナレッジを正とするので、共有フォルダは不要".into(),
+                    detail_color: COLOR_MUTED,
+                    border: COLOR_PANEL,
+                    links: Vec::new(),
+                },
+            ));
+        } else if shares.is_empty() {
+            canvas = canvas.child(place(
+                &map.shares[0],
+                Card {
+                    title: "共有フォルダは未設定".into(),
+                    is_path: false,
+                    detail: "原本を取り込む人だけ設定すればよい".into(),
+                    detail_color: COLOR_MUTED,
+                    border: COLOR_PANEL,
+                    links: Vec::new(),
+                },
+            ));
+        }
+        for (i, (share, position)) in shares.iter().zip(&map.shares).enumerate() {
+            let found = self.share_found.get(share).copied();
+            let item = Item::Share(share.clone());
+            let card = place(position, share_card(i, case.id, share, found, cx));
+            canvas = canvas.child(self.item_box(("map-share", i), card, item, cx));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .overflow_hidden()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(COLOR_MUTED))
+                    .child(SharedString::from(self.map_hint(cx))),
+            )
+            .child(headers)
+            .child(canvas.children(unlink))
+    }
+
+    /// 図の使い方。操作の途中なら、次にすること
+    fn map_hint(&self, cx: &App) -> String {
+        if let Some(item) = &self.screen.connecting {
+            return format!("「{}」をつなぐ箱を押してください", item.label());
+        }
+        if self.screen.selected_link.is_some() {
+            return "「外す」を押すと線だけが消えます。箱は残ります".into();
+        }
+        if self.screen.dragging.is_some() {
+            return "色の付いた箱の上で放すとつながります".into();
+        }
+        if cx.has_active_drag() {
+            return "リポジトリのクローンは作業場所に、それ以外は共有フォルダに入れます".into();
+        }
+        "箱から箱へドラッグするか、続けて押すとつながります。線を押すと外せます".into()
+    }
+
+    /// 並べ直したときに箱が動いて見えるよう、いま描く位置に置き換える
+    fn move_boxes(
+        &self,
+        map: &mut case_map::Map,
+        case: &Case,
+        repos: &[RepoView],
+        shares: &[String],
+        width: f32,
+        window: &Window,
+    ) {
+        let mut boxes: Vec<(String, &mut Position)> = Vec::new();
+        for (project, position) in case.projects.iter().zip(&mut map.projects) {
+            boxes.push((
+                format!("project {} {}", project.space, project.id),
+                position,
+            ));
+        }
+        for ((repo, position), folders) in repos.iter().zip(&mut map.repos).zip(&mut map.folders) {
+            boxes.push((format!("repo {}", repo.repo.id), position));
+            for (i, position) in folders.iter_mut().enumerate() {
+                let place = repo.locations.get(i).map(Location::label);
+                let id = format!("folder {} {}", repo.repo.id, place.unwrap_or_default());
+                boxes.push((id, position));
+            }
+        }
+        for (share, position) in shares.iter().zip(&mut map.shares) {
+            boxes.push((format!("share {share}"), position));
+        }
+        let targets: HashMap<String, Position> =
+            boxes.iter().map(|(id, p)| (id.clone(), **p)).collect();
+        let scene = format!("{} {width}", case.id);
+        let (now, moving) = self
+            .screen
+            .motion
+            .borrow_mut()
+            .update(scene, targets, Instant::now());
+        for (id, position) in boxes {
+            if let Some(shown) = now.get(&id) {
+                *position = *shown;
+            }
+        }
+        if moving {
+            window.request_animation_frame();
+        }
+    }
+
+    /// 図の地。線を描き、線を選ぶ操作と、箱のないところに落とす操作を受ける
+    fn map_surface(
+        &self,
+        lines: Vec<MapLine>,
+        column_width: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let find = {
+            let origin = self.screen.map_origin.clone();
+            let lines: Vec<(Curve, Link)> = lines
+                .iter()
+                .filter_map(|line| Some((line.curve, line.link.clone()?)))
+                .collect();
+            Rc::new(move |mouse: Point<Pixels>| {
+                let at = mouse - origin.get();
+                let at = Position {
+                    x: f32::from(at.x),
+                    y: f32::from(at.y),
+                };
+                // 線があるのは列の間だけ
+                if at.x.rem_euclid(column_width + COLUMN_GAP) <= column_width {
+                    return None;
+                }
+                lines
+                    .iter()
+                    .map(|(curve, link)| (curve.distance(at), link))
+                    .filter(|(distance, _)| *distance <= LINE_REACH)
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, link)| link.clone())
+            })
+        };
+        let find_hovered = find.clone();
+        div()
+            .id("map")
+            .relative()
+            .flex_shrink_0()
+            .when(self.screen.hovered_link.is_some(), |map| {
+                map.cursor(CursorStyle::PointingHand)
+            })
+            .child(self.line_canvas(lines, column_width))
+            .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
+                let hovered = if cx.has_active_drag() {
+                    None
+                } else {
+                    find_hovered(event.position)
+                };
+                if view.screen.hovered_link != hovered {
+                    view.screen.hovered_link = hovered;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
+                // ドラッグを終えたときにも呼ばれる
+                if !cx.has_active_drag() {
+                    view.screen.connecting = None;
+                    view.screen.selected_link = find(event.position());
+                    cx.notify();
+                }
+            }))
+            .on_drop(cx.listener(|view, dragged: &Dragged, _, cx| view.dropped_on_map(dragged, cx)))
+            .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
+                view.dropped_folders(paths, None, cx)
+            }))
+    }
+
+    /// 線と、ドラッグしている間の、箱からマウスまでの線を描く
+    fn line_canvas(&self, lines: Vec<MapLine>, column_width: f32) -> Canvas<()> {
+        let origin = self.screen.map_origin.clone();
+        let (hovered, selected) = (
+            self.screen.hovered_link.clone(),
+            self.screen.selected_link.clone(),
+        );
+        // フォルダを外から落とすときは、箱からの線を描かない
+        let drag_start = self
+            .screen
+            .dragging
+            .as_ref()
+            .and_then(|_| self.screen.drag_start.get());
+        canvas(
+            move |bounds: Bounds<Pixels>, _, _| origin.set(bounds.origin),
+            move |bounds, _, window, cx| {
+                for line in &lines {
+                    let active =
+                        line.link.is_some() && (line.link == hovered || line.link == selected);
+                    let color = if active { COLOR_FOCUS } else { COLOR_LINE };
+                    let width = if active { 2.5 } else { 1.5 };
+                    paint_curve(
+                        &line.curve,
+                        line.dashed,
+                        width,
+                        color,
+                        bounds.origin,
+                        window,
+                    );
+                }
+                if let Some(start) = drag_start
+                    && cx.has_active_drag()
+                {
+                    let mouse = window.mouse_position() - bounds.origin;
+                    let end = Position {
+                        x: f32::from(mouse.x),
+                        y: f32::from(mouse.y),
+                    };
+                    // マウスのある側の端から出す
+                    let x = if end.x > start.x + column_width / 2. {
+                        start.x + column_width
+                    } else {
+                        start.x
+                    };
+                    let start = Position {
+                        x,
+                        y: start.y + BOX_HEIGHT / 2.,
+                    };
+                    let curve = Curve { start, end };
+                    paint_curve(&curve, false, 2., COLOR_FOCUS, bounds.origin, window);
+                }
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+
+    /// 選んだ線の真ん中に出す「外す」
+    fn unlink_button(
+        &self,
+        case: &Case,
+        repos: &[RepoView],
+        shares: &[String],
+        map: &case_map::Map,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        const WIDTH: f32 = 44.;
+        const HEIGHT: f32 = 24.;
+        let selected = self.screen.selected_link.clone()?;
+        let line = map_lines(case, repos, shares, map)
+            .into_iter()
+            .find(|line| line.link.as_ref() == Some(&selected))?;
+        let middle = line.curve.middle();
+        let id = case.id;
+        Some(
+            div()
+                .absolute()
+                .left(px(middle.x - WIDTH / 2.))
+                .top(px(middle.y - HEIGHT / 2.))
+                .child(
+                    link("map-unlink", "外す", cx, move |view, _, cx| {
+                        view.screen.selected_link = None;
+                        view.screen.hovered_link = None;
+                        view.edit_cases(|cases| cases.unlink(id, &selected), cx);
+                    })
+                    .w(px(WIDTH))
+                    .h(px(HEIGHT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(COLOR_FOCUS))
+                    .bg(rgb(COLOR_INPUT))
+                    .occlude(),
+                ),
+        )
+    }
+
+    /// つなげられる箱にする（つかむ・受ける・押す）
+    fn item_box(
+        &self,
+        id: impl Into<ElementId>,
+        card: Div,
+        item: Item,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let source = self
+            .screen
+            .dragging
+            .as_ref()
+            .or(self.screen.connecting.as_ref());
+        let connectable = source.is_some_and(|source| source.link_to(&item).is_some());
+        let card = match &item {
+            Item::Repo(repo) => takes_folders(card, repo.clone(), cx),
+            _ => card,
+        };
+        let (over, target, clicked) = (item.clone(), item.clone(), item.clone());
+        let drag_start = self.screen.drag_start.clone();
+        let origin = self.screen.map_origin.clone();
+        let card = card
+            .id(id)
+            .cursor_grab()
+            .when(connectable, |card| {
+                card.border_color(rgb(COLOR_FOCUS)).bg(rgb(COLOR_TARGET))
+            })
+            .when(source == Some(&item), |card| {
+                card.border_color(rgb(COLOR_FOCUS))
+            })
+            .drag_over::<Dragged>(move |style, dragged, _, _| {
+                if dragged.item.link_to(&over).is_some() {
+                    style.bg(rgb(COLOR_OVER))
+                } else {
+                    style
+                }
+            })
+            .on_drop(cx.listener(move |view, dragged: &Dragged, _, cx| {
+                view.dropped_on_item(dragged, &target, cx)
+            }))
+            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                // 図の地まで届くと、選んだものが取り消される
+                cx.stop_propagation();
+                view.item_clicked(&clicked, cx)
+            }));
+        draggable(card, item, true, cx, move |offset, window| {
+            let corner = window.mouse_position() - offset - origin.get();
+            drag_start.set(Some(Position {
+                x: f32::from(corner.x),
+                y: f32::from(corner.y),
+            }));
+        })
+    }
+
+    fn repo_view(&self, repo: &RepoRef) -> RepoView {
+        let locations: Vec<Location> = self.locals.locations_of(repo.id).cloned().collect();
+        let infos: Vec<Option<&LocalInfo>> =
+            locations.iter().map(|l| self.local_info.get(l)).collect();
+        // 作業場所のうち、最初にナレッジを確かめられたものを使う
+        let known = infos
+            .iter()
+            .flatten()
+            .find_map(|info| info.knowledge.as_ref());
+        let (detail, sources) = match known {
+            Some(Ok(Some(summary))) => {
+                let sources = match summary.sources {
+                    Sources::Connected => "原本と接続中",
+                    Sources::Detached => "原本と切り離し済み",
+                    Sources::Unknown => "原本との接続は宣言なし",
+                };
+                (
+                    format!("ナレッジ {} ページ ・ {sources}", summary.pages),
+                    Some(summary.sources),
+                )
+            }
+            Some(Ok(None)) => ("ナレッジなし".to_string(), None),
+            Some(Err(e)) => (format!("ナレッジを確かめられません: {e}"), None),
+            None if infos.iter().any(Option::is_none) => ("確認しています…".to_string(), None),
+            None => ("ナレッジは未確認".to_string(), None),
+        };
+        RepoView {
+            repo: repo.clone(),
+            locations,
+            detail,
+            sources,
+        }
+    }
+
+    /// 案件に足すものを選ぶ欄
+    fn picker(&self, picking: Picking, case: &Case, cx: &mut Context<Self>) -> Div {
+        let title = match picking {
+            Picking::Project => {
+                "追加する Backlog のプロジェクトを、押すか、下の図へドラッグしてください"
+            }
+            Picking::Repo => "追加する GitHub のリポジトリを、押すか、下の図へドラッグしてください",
+        };
+        let picker = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(COLOR_LINK))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(title))
+                    .child(button(
+                        "picker-reload",
+                        "一覧を更新",
+                        cx,
+                        move |v, cx| match picking {
+                            Picking::Project => v.load_projects(cx),
+                            Picking::Repo => v.load_repos(cx),
+                        },
+                    ))
+                    .child(button("picker-cancel", "やめる", cx, |v, cx| {
+                        v.screen.picking = None;
+                        cx.notify();
+                    })),
+            )
+            .child(self.filter_input.clone());
+        let words: Vec<String> = self
+            .filter_input
+            .read(cx)
+            .value()
+            .to_lowercase()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        let rows = match picking {
+            Picking::Project => self.project_rows(case, &words, cx),
+            Picking::Repo => self.repo_rows(case, &words, cx),
+        };
+        match rows {
+            Err((text, color)) => {
+                picker.child(div().text_color(rgb(color)).child(SharedString::from(text)))
+            }
+            Ok(rows) => {
+                let mut list = div()
+                    .id("picker")
+                    .flex()
+                    .flex_col()
+                    .max_h(px(260.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.picker_scroll)
+                    .on_scroll(Self::list_wheel("picker", &self.picker_scroll, cx))
+                    .rounded_md()
+                    .bg(rgb(COLOR_INPUT));
+                for row in rows {
+                    list = list.child(row);
+                }
+                picker.child(list)
+            }
+        }
+    }
+
+    /// Backlog のプロジェクトの行。出せるものがなければ、代わりに出す文と色を返す
+    fn project_rows(
+        &self,
+        case: &Case,
+        words: &[String],
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<Stateful<Div>>, (String, u32)> {
+        let spaces = match &self.projects {
+            ProjectList::NotLoaded | ProjectList::Loading => {
+                return Err(("プロジェクトの一覧を取っています…".into(), COLOR_MUTED));
+            }
+            ProjectList::Loaded(spaces) if spaces.is_empty() => {
+                return Err((
+                    "Backlog のスペースが登録されていません。「接続の設定」で登録し、「一覧を更新」を押してください"
+                        .into(),
+                    COLOR_NG,
+                ));
+            }
+            ProjectList::Loaded(spaces) => spaces,
+        };
+        let mut rows = Vec::new();
+        for (space, result) in spaces {
+            let projects: &[Project] = match result {
+                Ok(projects) => projects,
+                Err(e) => {
+                    rows.push(
+                        div()
+                            .id(("picker-error", rows.len()))
+                            .px_3()
+                            .py_1()
+                            .text_color(rgb(COLOR_NG))
+                            .child(SharedString::from(format!("{space}: {e}"))),
+                    );
+                    continue;
+                }
+            };
+            for project in projects {
+                let project = ProjectRef {
+                    space: space.clone(),
+                    id: project.id,
+                    key: project.project_key.clone(),
+                    name: project.name.clone(),
+                };
+                if !matches(words, &[&project.key, &project.name, space]) {
+                    continue;
+                }
+                let added = case.projects.iter().any(|p| p.same(&project));
+                let row = picker_row(rows.len())
+                    .child(badge(project.key.clone(), COLOR_BACKLOG))
+                    .child(row_text(project.name.clone(), Some(space.clone())))
+                    .children(added.then(|| row_note("追加済み".into())));
+                let row = self.picker_drag(row, Item::Project(project.clone()), cx);
+                rows.push(
+                    row.on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                        view.choose_project(project.clone(), cx)
+                    })),
+                );
+            }
+        }
+        if rows.is_empty() {
+            return Err(("合うプロジェクトがありません".into(), COLOR_MUTED));
+        }
+        Ok(rows)
+    }
+
+    fn repo_rows(
+        &self,
+        case: &Case,
+        words: &[String],
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<Stateful<Div>>, (String, u32)> {
+        let repos: &[Repo] = match &self.repos {
+            RepoList::NotLoaded => {
+                return Err((
+                    "GitHub にログインしていません。「接続の設定」でログインしてください".into(),
+                    COLOR_NG,
+                ));
+            }
+            RepoList::Loading => {
+                return Err(("リポジトリの一覧を取っています…".into(), COLOR_MUTED));
+            }
+            RepoList::Failed(e) => return Err((e.clone(), COLOR_NG)),
+            RepoList::Loaded(repos) => repos,
+        };
+        let mut rows = Vec::new();
+        for repo in repos {
+            let description = repo.description.clone().unwrap_or_default();
+            if !matches(words, &[&repo.full_name, &description]) {
+                continue;
+            }
+            let note = self.cases.case_of(repo.id).map(|owner| {
+                if owner.id == case.id {
+                    "追加済み".to_string()
+                } else {
+                    format!("「{}」から移します", owner.name)
+                }
+            });
+            let row = picker_row(rows.len())
+                .child(row_text(repo.full_name.clone(), repo.description.clone()))
+                .children(note.map(row_note))
+                .child(badge(
+                    if repo.in_org { "組織" } else { "個人" },
+                    COLOR_MUTED,
+                ))
+                .child(badge(repo.permission.label(), COLOR_MUTED))
+                .child(if repo.private {
+                    badge("非公開", COLOR_FOCUS)
+                } else {
+                    badge("公開", COLOR_OK)
+                });
+            let target = RepoRef {
+                id: repo.id,
+                full_name: repo.full_name.clone(),
+            };
+            let row = self.picker_drag(row, Item::Repo(target.clone()), cx);
+            rows.push(
+                row.on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                    view.choose_repo(target.clone(), cx)
+                })),
+            );
+        }
+        if rows.is_empty() {
+            return Err(("合うリポジトリがありません".into(), COLOR_MUTED));
+        }
+        Ok(rows)
+    }
+
+    /// 選ぶ欄の行を、図へドラッグできるようにする
+    fn picker_drag(&self, row: Stateful<Div>, item: Item, cx: &mut Context<Self>) -> Stateful<Div> {
+        let drag_start = self.screen.drag_start.clone();
+        draggable(row, item, false, cx, move |_, _| drag_start.set(None))
+    }
+
+    /// 画面全体でホイールが回された
+    pub fn page_scrolled(&mut self) {
+        self.wheel.page_scrolled(Instant::now());
+    }
+}
+
+/// 図に出すリポジトリ
+struct RepoView {
+    repo: RepoRef,
+    locations: Vec<Location>,
+    detail: String,
+    /// ナレッジがあるときの、原本との接続
+    sources: Option<Sources>,
+}
+
+impl Card {
+    /// 足りないものを知らせる箱
+    fn missing(title: &str, detail: &str, action: Stateful<Div>) -> Self {
+        Self {
+            title: title.into(),
+            is_path: false,
+            detail: detail.into(),
+            detail_color: COLOR_LINK,
+            border: COLOR_LINK,
+            links: vec![action],
+        }
+    }
+}
+
+fn project_card(
+    index: usize,
+    case_id: u64,
+    project: &ProjectRef,
+    cx: &mut Context<MainView>,
+) -> Card {
+    let url = format!("https://{}/projects/{}", project.space, project.key);
+    let target = project.clone();
+    Card {
+        title: format!("{} {}", project.key, project.name),
+        is_path: false,
+        detail: project.space.clone(),
+        detail_color: COLOR_MUTED,
+        border: COLOR_BACKLOG,
+        links: vec![
+            link(("project-open", index), "開く", cx, move |_, _, cx| {
+                cx.open_url(&url)
+            }),
+            link(("project-remove", index), "外す", cx, move |v, _, cx| {
+                v.edit_cases(|cases| cases.remove_project(case_id, &target), cx)
+            }),
+        ],
+    }
+}
+
+fn repo_card(index: usize, case_id: u64, view: &RepoView, cx: &mut Context<MainView>) -> Card {
+    let url = format!("https://github.com/{}", view.repo.full_name);
+    let target = view.repo.clone();
+    let repo_id = view.repo.id;
+    let mut links = vec![link(("repo-open", index), "開く", cx, move |_, _, cx| {
+        cx.open_url(&url)
+    })];
+    if !view.locations.is_empty() {
+        links.push(link(
+            ("repo-folder", index),
+            "＋ 作業場所",
+            cx,
+            move |v, _, cx| v.add_local(target.clone(), cx),
+        ));
+    }
+    links.push(link(
+        ("repo-remove", index),
+        "外す",
+        cx,
+        move |v, _, cx| v.edit_cases(|cases| cases.remove_repo(case_id, repo_id), cx),
+    ));
+    Card {
+        title: view.repo.full_name.clone(),
+        is_path: false,
+        detail: view.detail.clone(),
+        detail_color: COLOR_MUTED,
+        border: COLOR_GITHUB,
+        links,
+    }
+}
+
+fn folder_card(
+    id: &str,
+    location: &Location,
+    info: Option<&LocalInfo>,
+    cx: &mut Context<MainView>,
+) -> Card {
+    let (detail, detail_color) = match info.map(|info| &info.status) {
+        None => ("確認しています…".to_string(), COLOR_MUTED),
+        Some(status) => (
+            status.message(),
+            match status {
+                LocalStatus::Ready(state) if state.changes == 0 => COLOR_OK,
+                LocalStatus::Ready(_) => COLOR_LINK,
+                LocalStatus::WslStopped => COLOR_MUTED,
+                LocalStatus::Error(_) => COLOR_NG,
+            },
+        ),
+    };
+    // 長いパスは先頭を省くので、WSL かどうかは題に入れず、状態の前に出す
+    let (title, detail) = match location {
+        Location::Windows { path } => (path.clone(), detail),
+        Location::Wsl { path, .. } if detail.starts_with("WSL") => (path.clone(), detail),
+        Location::Wsl { path, .. } => (path.clone(), format!("WSL ・ {detail}")),
+    };
+    let link_id = |name: &str| SharedString::from(format!("folder-{name}-{id}"));
+    let (open, recheck, remove) = (location.clone(), location.clone(), location.clone());
+    Card {
+        title,
+        is_path: true,
+        detail,
+        detail_color,
+        border: COLOR_PC,
+        links: vec![
+            link(link_id("open"), "開く", cx, move |_, _, cx| {
+                cx.open_with_system(&open.windows_path())
+            }),
+            link(link_id("recheck"), "再確認", cx, move |v, _, cx| {
+                v.check_local(recheck.clone(), true, cx)
+            }),
+            link(link_id("remove"), "外す", cx, move |v, _, cx| {
+                v.remove_local(&remove, cx)
+            }),
+        ],
+    }
+}
+
+fn share_card(
+    index: usize,
+    case_id: u64,
+    share: &str,
+    found: Option<bool>,
+    cx: &mut Context<MainView>,
+) -> Card {
+    let (detail, detail_color) = match found {
+        None => ("確認しています…", COLOR_MUTED),
+        Some(true) => ("共有フォルダ ・ あり", COLOR_OK),
+        Some(false) => ("共有フォルダ ・ この PC に見つかりません", COLOR_LINK),
+    };
+    let (open, remove) = (share.to_string(), share.to_string());
+    Card {
+        title: share.to_string(),
+        is_path: true,
+        detail: detail.into(),
+        detail_color,
+        border: COLOR_PC,
+        links: vec![
+            link(("share-open", index), "開く", cx, move |_, _, cx| {
+                cx.open_with_system(Path::new(&open))
+            }),
+            link(("share-remove", index), "外す", cx, move |v, _, cx| {
+                v.edit_cases(|cases| cases.remove_share(case_id, &remove), cx)
+            }),
+        ],
+    }
+}
+
+/// 図の箱
+fn map_box(position: &Position, width: f32, card: Card) -> Div {
+    let mut links = div().flex().gap_3().text_xs();
+    for link in card.links {
+        links = links.child(link);
+    }
+    div()
+        .absolute()
+        .left(px(position.x))
+        .top(px(position.y))
+        .w(px(width))
+        .h(px(BOX_HEIGHT))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .px_3()
+        .overflow_hidden()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(card.border))
+        .bg(rgb(COLOR_INPUT))
+        .child(
+            div()
+                .truncate()
+                .when(card.is_path, |title| title.text_ellipsis_start())
+                .text_sm()
+                .child(SharedString::from(card.title)),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_xs()
+                .text_color(rgb(card.detail_color))
+                .child(SharedString::from(card.detail)),
+        )
+        .child(links)
+}
+
+/// 図の線を、箱の位置から作る
+fn map_lines(
+    case: &Case,
+    repos: &[RepoView],
+    shares: &[String],
+    map: &case_map::Map,
+) -> Vec<MapLine> {
+    let center = BOX_HEIGHT / 2.;
+    let between = |left: Position, right: Position, left_y: f32| {
+        Curve::between(left, right, map.column_width, (left_y, center))
+    };
+    let repo_at = |id: u64| {
+        let index = case.repos.iter().position(|r| r.id == id)?;
+        map.repos.get(index).copied()
+    };
+    let mut lines = Vec::new();
+    // コード ↔ 作業場所（リモートの URL で決まるので、つなぎ替えられない）
+    for ((repo, position), folders) in repos.iter().zip(&map.repos).zip(&map.folders) {
+        for folder in folders.iter().take(repo.locations.len()) {
+            lines.push(MapLine {
+                curve: between(*position, *folder, center),
+                dashed: false,
+                link: None,
+            });
+        }
+    }
+    for link in &case.project_links {
+        let project = case.projects.iter().position(|p| link.is_of(p));
+        if let (Some(project), Some(repo)) = (project, repo_at(link.repo_id)) {
+            lines.push(MapLine {
+                curve: between(map.projects[project], repo, center),
+                dashed: false,
+                link: Some(Link::Project(link.clone())),
+            });
+        }
+    }
+    for link in &case.share_links {
+        let share = shares.iter().position(|s| *s == link.share);
+        if let (Some(share), Some(repo)) = (share, repo_at(link.repo_id)) {
+            lines.push(MapLine {
+                curve: between(repo, map.shares[share], SHARE_LINE_Y),
+                dashed: true,
+                link: Some(Link::Share(link.clone())),
+            });
+        }
+    }
+    lines
+}
+
+fn paint_curve(
+    curve: &Curve,
+    dashed: bool,
+    width: f32,
+    color: u32,
+    origin: Point<Pixels>,
+    window: &mut Window,
+) {
+    let at = |position: Position| origin + point(px(position.x), px(position.y));
+    let mut path = PathBuilder::stroke(px(width));
+    if dashed {
+        path = path.dash_array(&[px(4.), px(4.)]);
+    }
+    let (a, b) = curve.controls();
+    path.move_to(at(curve.start));
+    path.cubic_bezier_to(at(curve.end), at(a), at(b));
+    if let Ok(path) = path.build() {
+        window.paint_path(path, rgb(color));
+    }
+}
+
+/// ドラッグできるようにする。`on_start` には、つかんだ要素の左上からマウスまでの距離を渡す
+fn draggable(
+    element: Stateful<Div>,
+    item: Item,
+    placed: bool,
+    cx: &mut Context<MainView>,
+    on_start: impl Fn(Point<Pixels>, &Window) + 'static,
+) -> Stateful<Div> {
+    let view = cx.weak_entity();
+    element.on_drag(
+        Dragged { item, placed },
+        move |dragged, offset, window, cx| {
+            on_start(offset, window);
+            view.update(cx, |view, cx| view.drag_started(&dragged.item, cx))
+                .ok();
+            cx.new(|_| DragLabel::new(&dragged.item, offset))
+        },
+    )
+}
+
+/// エクスプローラーなどから落としたフォルダを、`repo` のものとして受ける
+fn takes_folders(card: Div, repo: RepoRef, cx: &mut Context<MainView>) -> Div {
+    card.drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(COLOR_OVER)))
+        .on_drop(cx.listener(move |view, paths: &ExternalPaths, _, cx| {
+            view.dropped_folders(paths, Some(repo.clone()), cx)
+        }))
+}
+
+/// 文字だけの小さなボタン
+fn link(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    cx: &mut Context<MainView>,
+    on_click: impl Fn(&mut MainView, &mut Window, &mut Context<MainView>) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .text_xs()
+        .text_color(rgb(COLOR_FOCUS))
+        .cursor_pointer()
+        .hover(|s| s.text_color(rgb(COLOR_TEXT)))
+        .child(label)
+        .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+            // 箱の中にあるとき、箱を押したことにしない
+            cx.stop_propagation();
+            on_click(view, window, cx)
+        }))
+}
+
+fn picker_row(index: usize) -> Stateful<Div> {
+    div()
+        .id(("picker-row", index))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .py_1()
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(COLOR_PANEL)))
+}
+
+fn row_text(title: String, detail: Option<String>) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .child(div().truncate().child(SharedString::from(title)))
+        .children(detail.map(|detail| {
+            div()
+                .truncate()
+                .text_xs()
+                .text_color(rgb(COLOR_MUTED))
+                .child(SharedString::from(detail))
+        }))
+}
+
+fn row_note(text: String) -> Div {
+    div()
+        .flex_shrink_0()
+        .text_xs()
+        .text_color(rgb(COLOR_LINK))
+        .child(SharedString::from(text))
+}
+
+/// 絞り込みの語（小文字）が、どれも `texts` のどれかに入っているか
+fn matches(words: &[String], texts: &[&str]) -> bool {
+    let texts: Vec<String> = texts.iter().map(|t| t.to_lowercase()).collect();
+    words
+        .iter()
+        .all(|word| texts.iter().any(|text| text.contains(word)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_by_all_words() {
+        let words =
+            |text: &str| -> Vec<String> { text.split_whitespace().map(str::to_string).collect() };
+        let texts = ["example/Shop-App", "販売システム"];
+        assert!(matches(&words(""), &texts));
+        assert!(matches(&words("shop 販売"), &texts));
+        assert!(!matches(&words("shop 在庫"), &texts));
+    }
+}

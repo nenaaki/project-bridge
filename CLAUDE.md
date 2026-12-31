@@ -2,16 +2,16 @@
 
 ## プロジェクト概要
 
-Windows 用のデスクトップアプリ（Rust）。アプリの目的は、GitHub・Backlog・ローカルリポジトリの関連付けをもとに、Claude Code へ必要な情報とツールを渡す **MCP ゲートウェイ**。
+Windows 用のデスクトップアプリ（Rust）。アプリの目的は、案件ごとにまとめた GitHub・Backlog・ローカルリポジトリ・共有フォルダをもとに、Claude Code へ必要な情報とツールを渡す **MCP ゲートウェイ**。
 
 方針:
 
 - 高度な機能は持たせない。AI がプロジェクトの状態を判断するための**事実を渡す**ところまでにし、評価や判定はしない
 - 要件・仕様・設計・テストの理解は、GitHub のリポジトリの中のナレッジベースで行う。タスク・問答・自動で処理すべきことは Backlog に集める
-- ナレッジは読むだけ。機械的に作ったり直したりしない。共有フォルダの原本は扱わない
+- ナレッジは読むだけ。機械的に作ったり直したりしない。共有フォルダは場所と有無だけを扱い、中の原本は読み書きしない
 - 原本と接続しているかは、プロジェクト自体の状態として扱う（ナレッジの `index.md` の `x-project-sources`）。切り離し済みなら、原本が見つからなくてもエラーにしない
 
-実装済み: 土台、Backlog の課題の読み取り、プロジェクトの状態。後回し: Backlog への書き込み（アプリ側で確認してから）。保留: okfast（OKF 文書の検索）の組み込み
+実装済み: 土台、Backlog の課題の読み取り、プロジェクトの状態、案件のまとまりとつながりの図。後回し: Backlog への書き込み（アプリ側で確認してから）。保留: okfast（OKF 文書の検索）の組み込み
 
 いまある機能（詳しくは README.md）:
 
@@ -19,8 +19,8 @@ Windows 用のデスクトップアプリ（Rust）。アプリの目的は、Gi
 - Claude のサブスク（API ではなく claude.ai のアカウント）を使えるかを、Claude Code の CLI で確かめる
 - GitHub のログイン状態を gh CLI で確かめ、アクセスできるリポジトリの一覧を出す
 - Backlog のスペース（複数）に OAuth 2.0 か API キーで接続し、認証情報を Windows の資格情報マネージャーに保存する（API キーは使えなくなる見込みのため OAuth を加えた）
-- GitHub のリポジトリと Backlog のプロジェクトを関連付ける（いまは 1:1。あとで多対多にする見込みなので、データは組の並びで持ち、`links::CARDINALITY` で切り替える）
-- GitHub のリポジトリに、この PC のローカルリポジトリ（Windows・WSL。1 つのリポジトリに複数可）を関連付け、ブランチや未コミットの変更を出す。git は読み取りだけに使う
+- 案件に名前を付け、Backlog のプロジェクト・GitHub のリポジトリ・共有フォルダをいくつでも入れ、つながりを図で示す。箱から箱へドラッグして線を引き（Backlog ↔ リポジトリ、共有フォルダ ↔ リポジトリ）、箱はアプリが並べる。線は対応を示すだけで、読める課題の範囲は変えない。1 つのリポジトリは 1 つの案件にだけ入る（フォルダから案件を 1 つに決めるため）
+- リポジトリに、この PC の作業場所（ローカルリポジトリ。Windows・WSL。1 つのリポジトリに複数可）を登録し、ブランチや未コミットの変更を出す。git は読み取りだけに使う
 - Claude Code から MCP のツール（いまのプロジェクト・プロジェクトの状態・課題の一覧・課題の詳細）を使えるようにする。いまは読み取りだけ
 - 認証で WebView は使わない。ブラウザが要るときは標準ブラウザを開く
 
@@ -30,7 +30,9 @@ Windows 用のデスクトップアプリ（Rust）。アプリの目的は、Gi
   - リポジトリ: https://github.com/zed-industries/gpui ／ ドキュメント: https://docs.rs/gpui ／ サイト: https://gpui.rs
 - 対象は Windows だけ。Linux 向けの既定の feature（`wayland`・`x11`）は要らないので、入れるときは `default-features = false` にして必要な feature（`font-kit`・`windows-manifest` など）だけ選ぶ
 - GPUI は版ごとに API が変わりやすい。書く前に、使っている版の docs.rs かリポジトリの examples で API を確かめる（記憶で書かない）。ソースは `~/.cargo/registry/src/*/gpui-0.3.0/` にある
-- 部品集（ボタン・入力欄など）が要るときの候補は `gpui-component`。入れるかは利用者と決める（いまは入れていない。入力欄は `main.rs` の簡易版で、英数字・Backspace・Ctrl+V だけ）
+- 部品集（ボタン・入力欄など）が要るときの候補は `gpui-component`。入れるかは利用者と決める（いまは入れていない。日本語を打つ入力欄は `text_input.rs`。接続の設定の入力欄は `main.rs` の簡易版で、英数字・Backspace・Ctrl+V だけ）
+- 細い箱の片側だけの `border_dashed` は描かれない。線は `canvas` と `PathBuilder` で描く（`case_view.rs` の `paint_curve`）
+- `can_drop` が false の要素に落とすと、ドラッグしていたものは消え、外側の要素にも届かない。`can_drop` は使わず、どの要素も受け取って、中で何をするかを決める（`case_drag.rs`）
 - GPUI は Windows では既定で「最後のウィンドウを閉じたら終了」する。トレイ常駐のため、トレイを出せたときは `QuitMode::Explicit` にしている
 
 ## 環境
@@ -50,7 +52,7 @@ src/
   ipc.rs           # アプリと中継コマンドのやり取り（名前付きパイプ）
   mcp.rs           # MCP のやり取り（標準入出力）とツールの一覧
   bin/project-bridge-mcp.rs  # 中継コマンド（Claude Code が起動する）
-  gateway.rs       # ツールの依頼を受けて実行する。いまのプロジェクトを決める
+  gateway.rs       # ツールの依頼を受けて実行する。いまの案件を決める
   backlog_issues.rs # Backlog の課題を読んで文章にする
   knowledge.rs     # リポジトリのナレッジ（OKF）の事実を集める（git grep で数えるだけ）
   main.rs          # 入口。画面（GPUI のビュー）、ウィンドウの開閉、トレイとのつなぎ込み
@@ -59,7 +61,11 @@ src/
   github_auth.rs   # GitHub のログイン状態・ブラウザログイン・リポジトリ一覧（gh）
   backlog.rs       # Backlog の接続の確認と認証情報の保存（複数スペース）・プロジェクト一覧
   backlog_oauth.rs # Backlog の OAuth 2.0 のログイン（許可の受け取り・トークンの発行と更新）
-  links.rs         # リポジトリ ↔ Backlog プロジェクトの関連付け（%APPDATA%\project-bridge\links.json）
+  cases.rs         # 案件（%APPDATA%\project-bridge\cases.json）と、前の版の links.json からの移行
+  case_view.rs     # 案件の画面（つながりの図、足すものを選ぶ欄）
+  case_drag.rs     # 図で、箱をつかんでつなぐ・入れる・移す操作。落としたフォルダの見分け
+  case_map.rs      # つながりの図の、箱の並べ方・線の形・動きの計算
+  text_input.rs    # 日本語（IME）を打てる 1 行の入力欄
   local_repos.rs   # ローカルリポジトリ（Windows・WSL）の関連付けと状態（%APPDATA%\project-bridge\local_repos.json）
   scroll.rs        # ホイールで、画面全体と中の一覧のどちらを動かすかを決める
   store.rs         # 設定ファイル（%APPDATA%\project-bridge）の読み書きの共通処理
@@ -72,13 +78,15 @@ target/            # ビルド成果物（Git 管理外）
 - 外部コマンドは `cli.rs` の `cli::run` / `cli::command` で呼ぶ（コンソール窓を出さない。`claude.cmd` のようなバッチファイルは `cmd /C` で呼ぶ）
 - CLI の呼び出しや通信など時間のかかる処理は、UI スレッドで行わない。`MainView::run_in_background` で裏のスレッドに回す
 - 資格情報マネージャーを使うテストは、サービス名が `project-bridge-test` になる（`#[cfg(test)]`）。アプリ本来の登録（`project-bridge`）には触れない
-- 秘密情報でない設定（関連付けなど）は `%APPDATA%\project-bridge\` に JSON で保存する。テストは一時フォルダに書き、`links::load` / `links::save`・`local_repos::load` / `local_repos::save`（本物の保存先）は使わない
+- 秘密情報でない設定（関連付けなど）は `%APPDATA%\project-bridge\` に JSON で保存する。テストは一時フォルダに書き、`cases::load` / `cases::load_or_migrate` / `cases::save`・`local_repos::load` / `local_repos::save`（本物の保存先）は使わない
 - MCP のためにポートを開かない。中継コマンドは MCP のやり取りだけを受け持ち、認証情報やツールの中身は持たせない（`gateway.rs` に置く）
-- ツールを足すときは `mcp.rs` の `tools` と `gateway.rs` の `handle` の両方に書く。いまのプロジェクトに関連付けたもの以外には触れさせない
+- ツールを足すときは `mcp.rs` の `tools` と `gateway.rs` の `handle` の両方に書く。いまの案件に入っているもの以外には触れさせない
 - パイプのやり取りの形を変えたら `ipc.rs` の `VERSION` を上げる
 - WSL のリポジトリには WSL の中の git を使う（`local_repos::Location`）。止まっている WSL を、利用者の操作なしに起動しない
 - WSL が要るテストは `#[ignore]` にする。`local_repos.rs` を変えたら `cargo test -- --include-ignored` で動かす
-- 関連付けはリポジトリ・プロジェクトとも ID で持つ（名前は表示用の控え）。保存形式を変えるときは `links.rs` の `FILE_VERSION` を上げる
+- 案件のリポジトリ・プロジェクトは ID で持つ（名前は表示用の控え）。保存形式を変えるときは `cases.rs` の `FILE_VERSION` を上げる
+- 設定のファイルを読めなかったときは、上書きしないよう変更を断る（`refuse_when_broken`）
+- 画面を確かめるときは、`APPDATA` を設定のコピーに向けて起動し、本物の設定を変えない（`GH_CONFIG_DIR` は本物の `%APPDATA%\GitHub CLI` に向ける）
 
 ## よく使うコマンド
 

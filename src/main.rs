@@ -4,15 +4,19 @@
 mod backlog;
 mod backlog_issues;
 mod backlog_oauth;
+mod case_drag;
+mod case_map;
+mod case_view;
+mod cases;
 mod claude_auth;
 mod cli;
 mod gateway;
 mod github_auth;
 mod knowledge;
-mod links;
 mod local_repos;
 mod scroll;
 mod store;
+mod text_input;
 mod tray;
 
 use std::cell::RefCell;
@@ -24,6 +28,8 @@ use std::time::Instant;
 
 use backlog::{BacklogStatus, Project};
 use backlog_oauth::OAuthApp;
+use case_view::CaseScreen;
+use cases::{Cases, RepoRef};
 use claude_auth::AuthStatus;
 use github_auth::{GithubStatus, Repo};
 use gpui::{
@@ -33,9 +39,9 @@ use gpui::{
     size,
 };
 use gpui_platform::application;
-use links::{CARDINALITY, Links, ProjectRef, RepoRef};
 use local_repos::{LocalRepos, LocalStatus, Location};
 use scroll::Wheel;
+use text_input::TextInput;
 use tray::TrayCommand;
 
 const COLOR_BG: u32 = 0x2b2d31;
@@ -82,7 +88,7 @@ enum BacklogAdding {
     WaitingBrowser(Arc<AtomicBool>),
 }
 
-/// 関連付けの候補にする Backlog のプロジェクトの状態
+/// 案件に入れる候補にする Backlog のプロジェクトの状態
 enum ProjectList {
     NotLoaded,
     Loading,
@@ -104,7 +110,7 @@ struct MainView {
     /// Claude のサブスクの確認結果（None は確認中）
     claude: Option<AuthStatus>,
     github: GithubState,
-    /// GitHub でアクセスできるリポジトリ
+    /// GitHub でアクセスできるリポジトリ（案件に入れる候補）
     repos: RepoList,
     /// 登録した Backlog のスペース（None は一覧を読み込み中、Err は読み込めなかった）
     backlog: Option<Result<Vec<BacklogSpace>, String>>,
@@ -122,34 +128,65 @@ struct MainView {
     client_secret_focus: FocusHandle,
     /// Backlog の入力欄についての注意（入力の誤りなど）
     backlog_note: Option<String>,
-    /// リポジトリと Backlog のプロジェクトの関連付け
-    links: Links,
-    /// 関連付けについての注意（保存できなかったなど）
-    link_note: Option<String>,
-    /// 関連付ける相手を選んでいるリポジトリ
-    linking: Option<RepoRef>,
-    /// 関連付けの候補にする Backlog のプロジェクト
+    /// 案件
+    cases: Cases,
+    /// 案件か作業場所のファイルを読めなかった（上書きしないよう、変更を止める）
+    cases_broken: bool,
+    /// 案件の画面の状態
+    screen: CaseScreen,
+    /// 接続の設定の画面を出しているか（false なら案件の画面）
+    show_settings: bool,
+    /// 案件の名前の入力欄
+    name_input: Entity<TextInput>,
+    /// 選ぶ欄の絞り込みの入力欄
+    filter_input: Entity<TextInput>,
+    /// 共有フォルダがこの PC にあるか（入っていなければ確認中）
+    share_found: HashMap<String, bool>,
+    /// 案件に入れる候補にする Backlog のプロジェクト
     projects: ProjectList,
     /// リポジトリとローカルリポジトリの関連付け
     locals: LocalRepos,
     /// ローカルリポジトリの状態（入っていなければ確認中）
-    local_status: HashMap<Location, LocalStatus>,
+    local_info: HashMap<Location, LocalInfo>,
     /// ホイールで、いま動かしているもの
     wheel: Wheel,
-    /// リポジトリ一覧のスクロール位置
-    repos_scroll: ScrollHandle,
-    /// プロジェクトを選ぶ欄のスクロール位置
-    projects_scroll: ScrollHandle,
+    /// 選ぶ欄のスクロール位置
+    picker_scroll: ScrollHandle,
     /// Claude Code からの接続の待ち受け（Err は始められなかった理由）
     gateway: Result<(), String>,
     /// 登録コマンドをコピーしたときの知らせ
     gateway_note: Option<Result<String, String>>,
-    /// ローカルリポジトリについての注意（関連付けられなかったなど）
-    local_note: Option<String>,
+}
+
+/// ローカルリポジトリについて確かめたこと
+struct LocalInfo {
+    status: LocalStatus,
+    /// ナレッジの要約（中を見られなかったときは None）
+    knowledge: Option<Result<Option<knowledge::Summary>, String>>,
+}
+
+impl LocalInfo {
+    /// UI スレッドでは呼ばない
+    fn check(location: &Location, start_wsl: bool) -> Self {
+        let status = local_repos::check(location, start_wsl);
+        let knowledge =
+            matches!(status, LocalStatus::Ready(_)).then(|| knowledge::summary(location));
+        Self { status, knowledge }
+    }
 }
 
 impl MainView {
     fn new(cx: &mut Context<Self>) -> Self {
+        let name_input = cx.new(|cx| TextInput::new("案件の名前", cx));
+        cx.subscribe(&name_input, |view, _, event, cx| {
+            view.on_name_input(event, cx)
+        })
+        .detach();
+        let filter_input = cx.new(|cx| TextInput::new("名前で絞り込む", cx));
+        cx.subscribe(&filter_input, |view, _, event, cx| {
+            view.on_filter_input(event, cx)
+        })
+        .detach();
         let mut view = Self {
             claude: None,
             github: GithubState::Checking,
@@ -166,44 +203,48 @@ impl MainView {
             client_id_focus: cx.focus_handle(),
             client_secret_focus: cx.focus_handle(),
             backlog_note: None,
-            links: Links::default(),
-            link_note: None,
-            linking: None,
+            cases: Cases::default(),
+            cases_broken: false,
+            screen: CaseScreen::default(),
+            show_settings: false,
+            name_input,
+            filter_input,
+            share_found: HashMap::new(),
             projects: ProjectList::NotLoaded,
             locals: LocalRepos::default(),
-            local_status: HashMap::new(),
-            local_note: None,
+            local_info: HashMap::new(),
             wheel: Wheel::default(),
-            repos_scroll: ScrollHandle::new(),
-            projects_scroll: ScrollHandle::new(),
+            picker_scroll: ScrollHandle::new(),
             gateway: gateway::start(),
             gateway_note: None,
         };
-        match local_repos::load() {
-            Ok(saved) => view.locals = saved,
-            Err(e) => view.local_note = Some(e),
+        let locals = local_repos::load();
+        let known: Result<Vec<RepoRef>, String> = locals
+            .as_ref()
+            .map(|locals| locals.repos().cloned().collect())
+            .map_err(Clone::clone);
+        // ローカルの関連付けを読めないうちに移すと、案件が欠けたまま保存されるので、そのときは移さない
+        match known.and_then(cases::load_or_migrate) {
+            Ok(saved) => view.cases = saved,
+            Err(e) => {
+                view.cases_broken = true;
+                view.screen.note = Some(e);
+            }
         }
-        match links::load() {
-            Ok(saved) => view.links = saved,
-            Err(e) => view.link_note = Some(e),
+        if let Ok(saved) = locals {
+            view.locals = saved;
         }
         // 起動したら、裏でそれぞれにアクセスできるかを確かめる
         view.check_claude(cx);
         view.check_github(cx);
         view.load_backlog(cx);
         view.check_locals(cx);
+        view.check_shares(cx);
         view
     }
 
     /// トレイアイコンのツールチップに出す一覧（Windows の上限 127 文字に収まる長さ）
     fn tray_tooltip(&self) -> String {
-        fn mark(ok: Option<bool>) -> &'static str {
-            match ok {
-                None => "…",
-                Some(true) => "✓",
-                Some(false) => "✗",
-            }
-        }
         let claude = self.claude.as_ref().map(AuthStatus::is_ok);
         let github = match &self.github {
             GithubState::Done(status) => Some(status.is_ok()),
@@ -280,76 +321,6 @@ impl MainView {
             };
         });
         cx.notify();
-    }
-
-    /// リポジトリ一覧の表示
-    fn repo_list(&self, cx: &mut Context<Self>) -> Div {
-        let header_text = match &self.repos {
-            RepoList::NotLoaded => return div(),
-            RepoList::Loading => "リポジトリの一覧を取っています…".to_string(),
-            RepoList::Loaded(repos) => format!("アクセスできるリポジトリ（{} 件）", repos.len()),
-            RepoList::Failed(e) => e.clone(),
-        };
-        let header_color = match &self.repos {
-            RepoList::Failed(_) => COLOR_NG,
-            _ => COLOR_MUTED,
-        };
-        let header = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .text_color(rgb(header_color))
-                    .child(SharedString::from(header_text)),
-            )
-            .child(button(
-                "github-repos-reload",
-                "一覧を更新",
-                cx,
-                |v, cx| {
-                    v.load_repos(cx);
-                    v.check_locals(cx);
-                },
-            ));
-
-        let mut container = div().flex().flex_col().gap_2().child(header);
-        let RepoList::Loaded(repos) = &self.repos else {
-            return container;
-        };
-
-        let mut list = div()
-            .id("github-repos")
-            .flex()
-            .flex_col()
-            .max_h(px(280.))
-            .overflow_y_scroll()
-            .track_scroll(&self.repos_scroll)
-            .on_scroll(Self::list_wheel("github-repos", &self.repos_scroll, cx))
-            .rounded_md()
-            .bg(rgb(COLOR_INPUT));
-        for (i, repo) in repos.iter().enumerate() {
-            let linked: Vec<ProjectRef> = self.links.projects_of(repo.id).cloned().collect();
-            let locals: Vec<_> = self
-                .locals
-                .locations_of(repo.id)
-                .map(|location| (location.clone(), self.local_status.get(location).cloned()))
-                .collect();
-            list = list.child(repo_row(i, repo, &linked, &locals, cx));
-        }
-        container = container.child(list);
-        for note in [&self.link_note, &self.local_note].into_iter().flatten() {
-            container = container.child(
-                div()
-                    .text_color(rgb(COLOR_NG))
-                    .child(SharedString::from(note.clone())),
-            );
-        }
-        if let Some(repo) = &self.linking {
-            container = container.child(self.project_picker(repo, cx));
-        }
-        container
     }
 
     /// 画面の中の一覧でホイールが回されたときの処理。一覧と画面全体の、どちらか一方だけを動かす。
@@ -441,13 +412,13 @@ impl MainView {
     }
 
     fn check_local(&mut self, location: Location, start_wsl: bool, cx: &mut Context<Self>) {
-        self.local_status.remove(&location);
+        self.local_info.remove(&location);
         let target = location.clone();
         Self::run_in_background(
             cx,
-            move || local_repos::check(&target, start_wsl),
-            move |view, status, _| {
-                view.local_status.insert(location, status);
+            move || LocalInfo::check(&target, start_wsl),
+            move |view, info, _| {
+                view.local_info.insert(location, info);
             },
         );
         cx.notify();
@@ -455,7 +426,10 @@ impl MainView {
 
     /// フォルダを選んでもらい、そのリポジトリのクローンだと確かめられたら関連付ける
     fn add_local(&mut self, repo: RepoRef, cx: &mut Context<Self>) {
-        self.local_note = None;
+        if self.refuse_when_broken(cx) {
+            return;
+        }
+        self.screen.note = None;
         let selected = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -467,7 +441,7 @@ impl MainView {
                 Ok(Ok(Some(paths))) => paths.into_iter().next(),
                 Ok(Err(e)) => {
                     this.update(cx, |view, cx| {
-                        view.local_note = Some(format!("フォルダを選べません（{e}）"));
+                        view.screen.note = Some(format!("フォルダを選べません（{e}）"));
                         cx.notify();
                     })
                     .ok();
@@ -478,19 +452,15 @@ impl MainView {
             };
             let Some(folder) = folder else { return };
             this.update(cx, |view, cx| {
-                view.local_note = Some(format!("{} を確かめています…", folder.display()));
+                view.screen.note = Some(format!("{} を確かめています…", folder.display()));
                 cx.notify();
                 let target = repo.clone();
                 Self::run_in_background(
                     cx,
                     move || local_repos::inspect(&target, &folder),
                     move |view, result, cx| match result {
-                        Ok(location) => {
-                            view.locals.link(repo, location.clone());
-                            view.local_note = local_repos::save(&view.locals).err();
-                            view.check_local(location, true, cx);
-                        }
-                        Err(e) => view.local_note = Some(e),
+                        Ok(location) => view.link_local(repo, location, cx),
+                        Err(e) => view.screen.note = Some(e),
                     },
                 );
             })
@@ -500,238 +470,22 @@ impl MainView {
         cx.notify();
     }
 
+    /// 確かめ終わった作業場所を登録して保存する
+    fn link_local(&mut self, repo: RepoRef, location: Location, cx: &mut Context<Self>) {
+        self.locals.link(repo, location.clone());
+        self.screen.note = local_repos::save(&self.locals).err();
+        self.check_local(location, true, cx);
+    }
+
     /// ローカルリポジトリの関連付けを外して保存する（フォルダには触れない）
     fn remove_local(&mut self, location: &Location, cx: &mut Context<Self>) {
+        if self.refuse_when_broken(cx) {
+            return;
+        }
         self.locals.unlink(location);
-        self.local_status.remove(location);
-        self.local_note = local_repos::save(&self.locals).err();
+        self.local_info.remove(location);
+        self.screen.note = local_repos::save(&self.locals).err();
         cx.notify();
-    }
-
-    /// リポジトリに関連付ける Backlog のプロジェクトを選び始める
-    fn start_linking(&mut self, repo: RepoRef, cx: &mut Context<Self>) {
-        self.linking = Some(repo);
-        self.link_note = None;
-        if matches!(self.projects, ProjectList::NotLoaded) {
-            self.load_projects(cx);
-        }
-        cx.notify();
-    }
-
-    fn cancel_linking(&mut self, cx: &mut Context<Self>) {
-        self.linking = None;
-        cx.notify();
-    }
-
-    /// 登録した Backlog のスペースごとに、プロジェクトの一覧を取る
-    fn load_projects(&mut self, cx: &mut Context<Self>) {
-        let spaces: Vec<String> = match &self.backlog {
-            Some(Ok(spaces)) => spaces.iter().map(|s| s.space.clone()).collect(),
-            _ => Vec::new(),
-        };
-        self.projects = ProjectList::Loading;
-        Self::run_in_background(
-            cx,
-            move || {
-                spaces
-                    .into_iter()
-                    .map(|space| {
-                        let result = backlog::list_projects(&space);
-                        (space, result)
-                    })
-                    .collect()
-            },
-            |view, result, _| view.projects = ProjectList::Loaded(result),
-        );
-        cx.notify();
-    }
-
-    /// 選んだプロジェクトと関連付けて保存する
-    fn choose_project(&mut self, project: ProjectRef, cx: &mut Context<Self>) {
-        if let Some(repo) = self.linking.take() {
-            self.links.link(repo, project, CARDINALITY);
-            self.save_links();
-        }
-        cx.notify();
-    }
-
-    /// 関連付けを外して保存する
-    fn unlink(&mut self, repo_id: u64, project: &ProjectRef, cx: &mut Context<Self>) {
-        self.links.unlink(repo_id, project);
-        self.save_links();
-        cx.notify();
-    }
-
-    fn save_links(&mut self) {
-        self.link_note = links::save(&self.links).err();
-    }
-
-    /// 関連付ける Backlog のプロジェクトを選ぶ欄
-    fn project_picker(&self, repo: &RepoRef, cx: &mut Context<Self>) -> Div {
-        let header = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(div().flex_1().child(SharedString::from(format!(
-                "「{}」と関連付ける Backlog のプロジェクトを選んでください",
-                repo.full_name
-            ))))
-            .child(button("project-reload", "一覧を更新", cx, |v, cx| {
-                v.load_projects(cx)
-            }))
-            .child(button("project-cancel", "やめる", cx, |v, cx| {
-                v.cancel_linking(cx)
-            }));
-        let mut picker = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(COLOR_LINK))
-            .child(header);
-
-        let spaces = match &self.projects {
-            ProjectList::NotLoaded | ProjectList::Loading => {
-                return picker.child(
-                    div()
-                        .text_color(rgb(COLOR_MUTED))
-                        .child("プロジェクトの一覧を取っています…"),
-                );
-            }
-            ProjectList::Loaded(spaces) => spaces,
-        };
-        if spaces.is_empty() {
-            return picker.child(
-                div().text_color(rgb(COLOR_NG)).child(
-                    "Backlog のスペースが登録されていません。Backlog の欄で登録してください",
-                ),
-            );
-        }
-
-        let mut list = div()
-            .id("project-picker")
-            .flex()
-            .flex_col()
-            .max_h(px(260.))
-            .overflow_y_scroll()
-            .track_scroll(&self.projects_scroll)
-            .on_scroll(Self::list_wheel(
-                "project-picker",
-                &self.projects_scroll,
-                cx,
-            ))
-            .rounded_md()
-            .bg(rgb(COLOR_INPUT));
-        let mut index = 0;
-        for (space, result) in spaces {
-            list = list.child(
-                div()
-                    .px_3()
-                    .pt_2()
-                    .text_xs()
-                    .text_color(rgb(COLOR_MUTED))
-                    .child(SharedString::from(space.clone())),
-            );
-            let projects = match result {
-                Ok(projects) if projects.is_empty() => {
-                    list = list.child(
-                        div()
-                            .px_3()
-                            .py_1()
-                            .text_color(rgb(COLOR_MUTED))
-                            .child("参加しているプロジェクトがありません"),
-                    );
-                    continue;
-                }
-                Ok(projects) => projects,
-                Err(e) => {
-                    list = list.child(
-                        div()
-                            .px_3()
-                            .py_1()
-                            .text_color(rgb(COLOR_NG))
-                            .child(SharedString::from(e.clone())),
-                    );
-                    continue;
-                }
-            };
-            for project in projects {
-                let project_ref = ProjectRef {
-                    space: space.clone(),
-                    id: project.id,
-                    key: project.project_key.clone(),
-                    name: project.name.clone(),
-                };
-                list = list.child(self.project_row(index, repo, project_ref, cx));
-                index += 1;
-            }
-        }
-        picker = picker.child(list);
-        picker
-    }
-
-    /// プロジェクトを選ぶ欄の 1 行。クリックするとそのプロジェクトと関連付ける
-    fn project_row(
-        &self,
-        index: usize,
-        repo: &RepoRef,
-        project: ProjectRef,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        // いまの関連付け（1:1 のときは、選ぶと付け替えになることを知らせる）
-        let others: Vec<&str> = self
-            .links
-            .repos_of(&project)
-            .filter(|r| r.id != repo.id)
-            .map(|r| r.full_name.as_str())
-            .collect();
-        let already = self.links.repos_of(&project).any(|r| r.id == repo.id);
-        let note = if already {
-            Some("関連付け済み".to_string())
-        } else if !others.is_empty() {
-            Some(match CARDINALITY {
-                links::Cardinality::OneToOne => {
-                    format!("{} と関連付け済み。選ぶと付け替えます", others.join("、"))
-                }
-                links::Cardinality::ManyToMany => format!("{} とも関連付け済み", others.join("、")),
-            })
-        } else {
-            None
-        };
-
-        let mut row = div()
-            .id(("project-row", index))
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .py_1()
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(COLOR_PANEL)))
-            .child(badge(project.key.clone(), COLOR_LINK))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(SharedString::from(project.name.clone())),
-            );
-        if let Some(note) = note {
-            row = row.child(
-                div()
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(rgb(COLOR_MUTED))
-                    .child(SharedString::from(note)),
-            );
-        }
-        row.on_click(
-            cx.listener(move |view, _: &ClickEvent, _, cx| {
-                view.choose_project(project.clone(), cx)
-            }),
-        )
     }
 
     /// gh でブラウザログインする
@@ -1077,6 +831,15 @@ impl MainView {
     }
 }
 
+/// 使えるかどうかの印（None は確認中）
+fn mark(ok: Option<bool>) -> &'static str {
+    match ok {
+        None => "…",
+        Some(true) => "✓",
+        Some(false) => "✗",
+    }
+}
+
 /// 画面に出す ● の数の上限
 const MASK_MAX: usize = 16;
 
@@ -1116,6 +879,16 @@ fn button(
     cx: &mut Context<MainView>,
     on_click: impl Fn(&mut MainView, &mut Context<MainView>) + 'static,
 ) -> Stateful<Div> {
+    button_with_window(id, label, cx, move |view, _, cx| on_click(view, cx))
+}
+
+/// ボタン（キー入力の行き先を変えるなど、ウィンドウを使うもの）
+fn button_with_window(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    cx: &mut Context<MainView>,
+    on_click: impl Fn(&mut MainView, &mut Window, &mut Context<MainView>) + 'static,
+) -> Stateful<Div> {
     div()
         .id(id)
         .flex_shrink_0()
@@ -1127,11 +900,7 @@ fn button(
         .cursor_pointer()
         .text_color(rgb(COLOR_TEXT))
         .child(label)
-        .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-            // 行の中に置いたボタンを押したとき、行のクリック（ブラウザで開くなど）まで起きないようにする
-            cx.stop_propagation();
-            on_click(view, cx)
-        }))
+        .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| on_click(view, window, cx)))
 }
 
 /// 登録した Backlog のスペースの 1 行
@@ -1215,166 +984,6 @@ fn badge(text: impl Into<SharedString>, color: u32) -> Div {
         .child(text.into())
 }
 
-/// リポジトリの行の中に出す、ローカルリポジトリ 1 つ
-fn local_row(
-    id: String,
-    location: &Location,
-    status: Option<&LocalStatus>,
-    cx: &mut Context<MainView>,
-) -> Div {
-    let (text, color) = match status {
-        None => ("確認しています…".to_string(), COLOR_MUTED),
-        Some(status) => (
-            status.message(),
-            match status {
-                LocalStatus::Ready(state) if state.changes == 0 => COLOR_OK,
-                LocalStatus::Ready(_) => COLOR_LINK,
-                LocalStatus::WslStopped => COLOR_MUTED,
-                LocalStatus::Error(_) => COLOR_NG,
-            },
-        ),
-    };
-    let button_id = |name: &str| SharedString::from(format!("local-{name}-{id}"));
-    let (open, recheck, remove) = (location.clone(), location.clone(), location.clone());
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .py_1()
-        .text_xs()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .child(div().truncate().child(SharedString::from(format!(
-                    "ローカル: {}",
-                    location.label()
-                ))))
-                .child(
-                    div()
-                        .truncate()
-                        .text_color(rgb(color))
-                        .child(SharedString::from(text)),
-                ),
-        )
-        .child(button(button_id("open"), "開く", cx, move |_, cx| {
-            cx.open_with_system(&open.windows_path())
-        }))
-        .child(button(
-            button_id("recheck"),
-            "再確認",
-            cx,
-            move |v, cx| v.check_local(recheck.clone(), true, cx),
-        ))
-        .child(button(button_id("remove"), "外す", cx, move |v, cx| {
-            v.remove_local(&remove, cx)
-        }))
-}
-
-/// リポジトリ一覧の 1 行。クリックすると標準ブラウザで開く。
-/// `linked` はこのリポジトリに関連付けた Backlog のプロジェクト、`locals` はローカルリポジトリとその状態
-fn repo_row(
-    index: usize,
-    repo: &Repo,
-    linked: &[ProjectRef],
-    locals: &[(Location, Option<LocalStatus>)],
-    cx: &mut Context<MainView>,
-) -> Stateful<Div> {
-    let url = repo.url.clone();
-    let mut text = div().flex().flex_col().flex_1().min_w_0().child(
-        div()
-            .truncate()
-            .child(SharedString::from(repo.full_name.clone())),
-    );
-    if let Some(description) = &repo.description {
-        text = text.child(
-            div()
-                .truncate()
-                .text_xs()
-                .text_color(rgb(COLOR_MUTED))
-                .child(SharedString::from(description.clone())),
-        );
-    }
-    // 関連付けた Backlog のプロジェクト
-    for project in linked {
-        text = text.child(
-            div()
-                .truncate()
-                .text_xs()
-                .text_color(rgb(COLOR_LINK))
-                .child(SharedString::from(format!(
-                    "Backlog: {} {}（{}）",
-                    project.key, project.name, project.space
-                ))),
-        );
-    }
-
-    for (i, (location, status)) in locals.iter().enumerate() {
-        text = text.child(local_row(
-            format!("{index}-{i}"),
-            location,
-            status.as_ref(),
-            cx,
-        ));
-    }
-
-    let repo_ref = RepoRef {
-        id: repo.id,
-        full_name: repo.full_name.clone(),
-    };
-    let local_ref = repo_ref.clone();
-    let mut link_buttons = div().flex().flex_shrink_0().gap_2().child(button(
-        ("github-repo-local", index),
-        "フォルダを追加",
-        cx,
-        move |v, cx| v.add_local(local_ref.clone(), cx),
-    ));
-    if let Some(project) = linked.first().cloned() {
-        let repo_id = repo.id;
-        link_buttons = link_buttons.child(button(
-            ("github-repo-unlink", index),
-            "Backlog を解除",
-            cx,
-            move |v, cx| v.unlink(repo_id, &project, cx),
-        ));
-    }
-    link_buttons = link_buttons.child(button(
-        ("github-repo-link", index),
-        if linked.is_empty() {
-            "Backlog と関連付け"
-        } else {
-            "Backlog を付け替え"
-        },
-        cx,
-        move |v, cx| v.start_linking(repo_ref.clone(), cx),
-    ));
-
-    div()
-        .id(("github-repo", index))
-        .flex()
-        .items_center()
-        .gap_2()
-        .px_3()
-        .py_1()
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(COLOR_PANEL)))
-        .child(text)
-        .child(badge(
-            if repo.in_org { "組織" } else { "個人" },
-            COLOR_MUTED,
-        ))
-        .child(badge(repo.permission.label(), COLOR_MUTED))
-        .child(if repo.private {
-            badge("非公開", COLOR_FOCUS)
-        } else {
-            badge("公開", COLOR_OK)
-        })
-        .child(link_buttons)
-        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&url)))
-}
-
 /// 1 つのサービスの欄
 fn section(title: &'static str, status: (String, Option<bool>)) -> Div {
     let (text, ok) = status;
@@ -1394,8 +1003,64 @@ fn section(title: &'static str, status: (String, Option<bool>)) -> Div {
         .child(div().text_color(rgb(color)).child(SharedString::from(text)))
 }
 
-impl Render for MainView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl MainView {
+    /// サービスごとに使えるか（None は確認中）
+    fn service_states(&self) -> [(&'static str, Option<bool>); 3] {
+        let github = match &self.github {
+            GithubState::Done(status) => Some(status.is_ok()),
+            _ => None,
+        };
+        // Backlog は、登録したスペースが全部使えれば使えるとする
+        let backlog = match &self.backlog {
+            Some(Ok(spaces)) if spaces.iter().all(|s| s.status.is_some()) => {
+                Some(!spaces.is_empty() && spaces.iter().all(BacklogSpace::is_ok))
+            }
+            Some(Err(_)) => Some(false),
+            _ => None,
+        };
+        [
+            ("Claude", self.claude.as_ref().map(AuthStatus::is_ok)),
+            ("GitHub", github),
+            ("Backlog", backlog),
+        ]
+    }
+
+    /// 画面の一番上。サービスの状態と、画面の切り替え
+    fn top_bar(&self, cx: &mut Context<Self>) -> Div {
+        let mut states = div().flex().flex_1().gap_4();
+        for (name, ok) in self.service_states() {
+            let color = match ok {
+                None => COLOR_MUTED,
+                Some(true) => COLOR_OK,
+                Some(false) => COLOR_NG,
+            };
+            states = states.child(
+                div()
+                    .text_color(rgb(color))
+                    .child(SharedString::from(format!("{name} {}", mark(ok)))),
+            );
+        }
+        if self.gateway.is_err() {
+            states = states.child(div().text_color(rgb(COLOR_NG)).child("Claude Code 連携 ✗"));
+        }
+        let label = if self.show_settings {
+            "案件に戻る"
+        } else {
+            "接続の設定"
+        };
+        div().flex().items_center().child(states).child(button(
+            "toggle-settings",
+            label,
+            cx,
+            |v, cx| {
+                v.show_settings = !v.show_settings;
+                cx.notify();
+            },
+        ))
+    }
+
+    /// 接続の設定の画面（サービスへのログインと、Claude Code への登録）
+    fn settings_screen(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         // Claude
         let claude = match &self.claude {
             None => section("Claude", ("確認しています…".into(), None)),
@@ -1436,9 +1101,7 @@ impl Render for MainView {
                 buttons = buttons.child(button("github-recheck", "再確認", cx, |v, cx| {
                     v.check_github(cx)
                 }));
-                section("GitHub", (status.message(), Some(status.is_ok())))
-                    .child(buttons)
-                    .child(self.repo_list(cx))
+                section("GitHub", (status.message(), Some(status.is_ok()))).child(buttons)
             }
         };
 
@@ -1557,14 +1220,33 @@ impl Render for MainView {
             );
         }
 
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(claude)
+            .child(self.gateway_section(cx))
+            .child(github)
+            .child(backlog)
+    }
+}
+
+impl Render for MainView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            self.screen.dragging = None;
+        }
+        let content = if self.show_settings {
+            self.settings_screen(window, cx)
+        } else {
+            self.case_screen(window, cx)
+        };
         // 中身がウィンドウより長くなったら、全体をスクロールできるようにする
         div()
             .id("root")
             .overflow_y_scroll()
             // 一覧が受け持ったホイールは、ここまで届かない
-            .on_scroll(
-                cx.listener(|view, _: &ScrollEvent, _, _| view.wheel.page_scrolled(Instant::now())),
-            )
+            .on_scroll(cx.listener(|view, _: &ScrollEvent, _, _| view.page_scrolled()))
             .flex()
             .flex_col()
             .gap_4()
@@ -1572,10 +1254,8 @@ impl Render for MainView {
             .p_6()
             .bg(rgb(COLOR_BG))
             .text_color(rgb(COLOR_TEXT))
-            .child(claude)
-            .child(self.gateway_section(cx))
-            .child(github)
-            .child(backlog)
+            .child(self.top_bar(cx))
+            .child(content)
     }
 }
 
@@ -1636,7 +1316,7 @@ fn show_window(
         return;
     }
 
-    let bounds = Bounds::centered(None, size(px(820.), px(760.)), cx);
+    let bounds = Bounds::centered(None, size(px(960.), px(760.)), cx);
     let view = view.clone();
     let task = cx.open_window(
         WindowOptions {

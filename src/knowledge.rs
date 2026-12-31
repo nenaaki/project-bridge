@@ -33,8 +33,43 @@ struct Bundle {
     pages: BTreeMap<String, usize>,
 }
 
-/// ナレッジの事実を文章にする（UI スレッドでは呼ばない）
-pub fn describe(location: &Location) -> Result<String, String> {
+/// 原本との接続の宣言
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sources {
+    Connected,
+    Detached,
+    /// 宣言がないか、わからない値
+    Unknown,
+}
+
+/// 画面に出す要約
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Summary {
+    pub pages: usize,
+    pub sources: Sources,
+}
+
+/// ナレッジの要約（なければ None。UI スレッドでは呼ばない）
+pub fn summary(location: &Location) -> Result<Option<Summary>, String> {
+    Ok(summarize(&find_bundles(&read_pages(location)?)))
+}
+
+/// テンプレートやテスト用のバンドルもあるので、いちばんページの多いものをそのリポジトリのナレッジとする
+fn summarize(bundles: &[Bundle]) -> Option<Summary> {
+    bundles
+        .iter()
+        .map(|bundle| Summary {
+            pages: bundle.pages.values().sum(),
+            sources: match bundle.sources.as_deref() {
+                Some("connected") => Sources::Connected,
+                Some("detached") => Sources::Detached,
+                _ => Sources::Unknown,
+            },
+        })
+        .max_by_key(|summary| summary.pages)
+}
+
+fn read_pages(location: &Location) -> Result<Vec<Page>, String> {
     let output = location.git_grep(&[
         "-nE",
         "-e",
@@ -48,7 +83,12 @@ pub fn describe(location: &Location) -> Result<String, String> {
         "--",
         "*.md",
     ])?;
-    let pages = parse_pages(&output);
+    Ok(parse_pages(&output))
+}
+
+/// ナレッジの事実を文章にする（UI スレッドでは呼ばない）
+pub fn describe(location: &Location) -> Result<String, String> {
+    let pages = read_pages(location)?;
     let bundles = find_bundles(&pages);
     if bundles.is_empty() {
         return Ok(format!(
@@ -282,6 +322,18 @@ kb2/e.md:2:type: Note
         assert!(text.contains("切り離し済み（detached）"));
         assert!(text.ends_with("内訳: specs 2、直下 1"));
         assert!(format_bundle(&bundles[1], "kb/inner", "").contains("宣言なし"));
+    }
+
+    #[test]
+    fn summarizes_largest_bundle() {
+        assert_eq!(
+            summarize(&find_bundles(&parse_pages(OUTPUT))),
+            Some(Summary {
+                pages: 3,
+                sources: Sources::Detached
+            })
+        );
+        assert_eq!(summarize(&[]), None);
     }
 
     #[test]

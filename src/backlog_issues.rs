@@ -5,7 +5,7 @@ use std::fmt::Write;
 use serde::Deserialize;
 
 use crate::backlog;
-use crate::links::ProjectRef;
+use crate::cases::ProjectRef;
 
 /// 「完了」の状態の ID（Backlog のどのプロジェクトでも同じ）
 const STATUS_CLOSED: u64 = 4;

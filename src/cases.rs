@@ -1,0 +1,574 @@
+//! 案件。Backlog のプロジェクト・GitHub のリポジトリ・共有フォルダを、名前を付けてまとめたもの。
+//!
+//! どれもいくつでも入れられる。ただし、1 つのリポジトリは 1 つの案件にだけ入れる
+//! （Claude Code を開いたフォルダから、案件を 1 つに決めるため）。
+//!
+//! どの Backlog がどのリポジトリの課題か、どの共有フォルダがどのリポジトリの原本かは、
+//! 利用者がつないだ線（`ProjectLink`・`ShareLink`）で持つ。線がなくても、案件に入っていることは変わらない。
+//!
+//! 保存先は `%APPDATA%\project-bridge\cases.json`。秘密情報ではないが、組織名などが入るので
+//! リポジトリの中には置かない。前の版の関連付け（`links.json`）は、最初に 1 回だけ案件に移す。
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::store;
+
+/// 保存ファイルの形の版（形を変えたら上げて、読むときに移し替える）
+const FILE_VERSION: u32 = 2;
+const FILE_NAME: &str = "cases.json";
+/// 前の版の、リポジトリと Backlog のプロジェクトの関連付け
+const OLD_LINKS_FILE_NAME: &str = "links.json";
+
+/// リポジトリ。名前は変えられることがあるので、見分けるのは GitHub の ID で行う
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoRef {
+    pub id: u64,
+    /// 表示用の `owner/name`（登録したときのもの）
+    pub full_name: String,
+}
+
+impl RepoRef {
+    /// `owner/name` の `name`
+    pub fn short_name(&self) -> &str {
+        self.full_name.rsplit('/').next().unwrap_or(&self.full_name)
+    }
+}
+
+/// Backlog のプロジェクト。プロジェクトキーは変えられることがあるので、
+/// 見分けるのはスペースとプロジェクト ID で行う
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectRef {
+    /// スペースのホスト名（例: example.backlog.jp）
+    pub space: String,
+    pub id: u64,
+    /// 表示用のプロジェクトキー（例: PROJ）
+    pub key: String,
+    /// 表示用のプロジェクト名
+    pub name: String,
+}
+
+impl ProjectRef {
+    pub fn same(&self, other: &ProjectRef) -> bool {
+        self.space == other.space && self.id == other.id
+    }
+}
+
+/// Backlog のプロジェクトとリポジトリをつなぐ線（リポジトリの課題がそこにある）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectLink {
+    pub space: String,
+    pub project_id: u64,
+    pub repo_id: u64,
+}
+
+impl ProjectLink {
+    pub fn new(project: &ProjectRef, repo_id: u64) -> Self {
+        Self {
+            space: project.space.clone(),
+            project_id: project.id,
+            repo_id,
+        }
+    }
+
+    pub fn is_of(&self, project: &ProjectRef) -> bool {
+        self.space == project.space && self.project_id == project.id
+    }
+}
+
+/// 共有フォルダとリポジトリをつなぐ線（リポジトリのナレッジの原本がそこにある）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareLink {
+    pub share: String,
+    pub repo_id: u64,
+}
+
+/// 図の線 1 本
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    Project(ProjectLink),
+    Share(ShareLink),
+}
+
+/// 案件 1 つ
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Case {
+    /// アプリの中で見分けるための番号
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub projects: Vec<ProjectRef>,
+    #[serde(default)]
+    pub repos: Vec<RepoRef>,
+    /// この PC での共有フォルダ（原本の置き場所）の場所
+    #[serde(default)]
+    pub shares: Vec<String>,
+    #[serde(default)]
+    pub project_links: Vec<ProjectLink>,
+    #[serde(default)]
+    pub share_links: Vec<ShareLink>,
+}
+
+impl Case {
+    /// つないだリポジトリ（線の `repo_id` の並びから）
+    fn linked_repos(&self, ids: impl Iterator<Item = u64>) -> Vec<&RepoRef> {
+        let ids: Vec<u64> = ids.collect();
+        self.repos.iter().filter(|r| ids.contains(&r.id)).collect()
+    }
+
+    pub fn repos_of_project(&self, project: &ProjectRef) -> Vec<&RepoRef> {
+        let links = self.project_links.iter().filter(|l| l.is_of(project));
+        self.linked_repos(links.map(|l| l.repo_id))
+    }
+
+    pub fn repos_of_share(&self, share: &str) -> Vec<&RepoRef> {
+        let links = self.share_links.iter().filter(|l| l.share == share);
+        self.linked_repos(links.map(|l| l.repo_id))
+    }
+
+    /// 案件に入っていないものへの線を消す
+    fn drop_dangling_links(&mut self) {
+        let has_repo = |id: u64| self.repos.iter().any(|r| r.id == id);
+        self.project_links
+            .retain(|l| has_repo(l.repo_id) && self.projects.iter().any(|p| l.is_of(p)));
+        self.share_links
+            .retain(|l| has_repo(l.repo_id) && self.shares.contains(&l.share));
+    }
+
+    /// 入っているものをすべてつなぐ（線を持たなかった前の版からの移行）
+    fn link_all(&mut self) {
+        for repo in &self.repos {
+            let projects = self.projects.iter();
+            self.project_links
+                .extend(projects.map(|p| ProjectLink::new(p, repo.id)));
+            self.share_links
+                .extend(self.shares.iter().map(|share| ShareLink {
+                    share: share.clone(),
+                    repo_id: repo.id,
+                }));
+        }
+    }
+}
+
+/// 案件の全体
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Cases {
+    cases: Vec<Case>,
+}
+
+/// 保存ファイルの中身
+#[derive(Serialize, Deserialize)]
+struct CasesFile {
+    version: u32,
+    cases: Vec<Case>,
+}
+
+/// 前の版の関連付けのファイルの中身
+#[derive(Deserialize)]
+struct OldLinksFile {
+    links: Vec<OldLink>,
+}
+
+#[derive(Deserialize)]
+struct OldLink {
+    repo: RepoRef,
+    project: ProjectRef,
+}
+
+impl Cases {
+    pub fn iter(&self) -> impl Iterator<Item = &Case> {
+        self.cases.iter()
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Case> {
+        self.cases.iter().find(|c| c.id == id)
+    }
+
+    fn get_mut(&mut self, id: u64) -> Option<&mut Case> {
+        self.cases.iter_mut().find(|c| c.id == id)
+    }
+
+    /// リポジトリが入っている案件
+    pub fn case_of(&self, repo_id: u64) -> Option<&Case> {
+        self.cases
+            .iter()
+            .find(|c| c.repos.iter().any(|r| r.id == repo_id))
+    }
+
+    /// 案件に入っているリポジトリ
+    pub fn repos(&self) -> impl Iterator<Item = &RepoRef> {
+        self.cases.iter().flat_map(|c| &c.repos)
+    }
+
+    /// 案件を足し、その番号を返す
+    pub fn add(&mut self, name: &str) -> u64 {
+        let id = self.cases.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+        self.cases.push(Case {
+            id,
+            name: name.to_string(),
+            projects: Vec::new(),
+            repos: Vec::new(),
+            shares: Vec::new(),
+            project_links: Vec::new(),
+            share_links: Vec::new(),
+        });
+        id
+    }
+
+    pub fn remove(&mut self, id: u64) {
+        self.cases.retain(|c| c.id != id);
+    }
+
+    pub fn rename(&mut self, id: u64, name: &str) {
+        if let Some(case) = self.get_mut(id) {
+            case.name = name.to_string();
+        }
+    }
+
+    /// リポジトリを入れる（入っていれば、表示用の名前を新しくする）。
+    /// ほかの案件に入っていれば、そこから移す（前の案件での線は消える）
+    pub fn add_repo(&mut self, id: u64, repo: RepoRef) {
+        if self.get(id).is_none() {
+            return;
+        }
+        for case in self.cases.iter_mut().filter(|c| c.id != id) {
+            case.repos.retain(|r| r.id != repo.id);
+            case.drop_dangling_links();
+        }
+        if let Some(case) = self.get_mut(id) {
+            match case.repos.iter_mut().find(|r| r.id == repo.id) {
+                Some(old) => *old = repo,
+                None => case.repos.push(repo),
+            }
+        }
+    }
+
+    /// 線を引く。両端が案件に入っていなければ何もしない
+    pub fn link(&mut self, id: u64, link: Link) {
+        let Some(case) = self.get_mut(id) else {
+            return;
+        };
+        match link {
+            Link::Project(link) if !case.project_links.contains(&link) => {
+                case.project_links.push(link)
+            }
+            Link::Share(link) if !case.share_links.contains(&link) => case.share_links.push(link),
+            _ => {}
+        }
+        case.drop_dangling_links();
+    }
+
+    pub fn unlink(&mut self, id: u64, link: &Link) {
+        if let Some(case) = self.get_mut(id) {
+            match link {
+                Link::Project(link) => case.project_links.retain(|l| l != link),
+                Link::Share(link) => case.share_links.retain(|l| l != link),
+            }
+        }
+    }
+
+    pub fn remove_repo(&mut self, id: u64, repo_id: u64) {
+        if let Some(case) = self.get_mut(id) {
+            case.repos.retain(|r| r.id != repo_id);
+            case.drop_dangling_links();
+        }
+    }
+
+    /// Backlog のプロジェクトを入れる（入っていれば、表示用の名前を新しくする）
+    pub fn add_project(&mut self, id: u64, project: ProjectRef) {
+        if let Some(case) = self.get_mut(id) {
+            match case.projects.iter_mut().find(|p| p.same(&project)) {
+                Some(old) => *old = project,
+                None => case.projects.push(project),
+            }
+        }
+    }
+
+    pub fn remove_project(&mut self, id: u64, project: &ProjectRef) {
+        if let Some(case) = self.get_mut(id) {
+            case.projects.retain(|p| !p.same(project));
+            case.drop_dangling_links();
+        }
+    }
+
+    /// 共有フォルダを入れ、登録したときの書き方のパスを返す（Windows のパスは大文字小文字を区別しない）
+    pub fn add_share(&mut self, id: u64, path: &str) -> Option<String> {
+        let case = self.get_mut(id)?;
+        let same = |s: &&String| s.to_lowercase() == path.to_lowercase();
+        if let Some(share) = case.shares.iter().find(same) {
+            return Some(share.clone());
+        }
+        case.shares.push(path.to_string());
+        Some(path.to_string())
+    }
+
+    pub fn remove_share(&mut self, id: u64, path: &str) {
+        if let Some(case) = self.get_mut(id) {
+            case.shares.retain(|s| s != path);
+            case.drop_dangling_links();
+        }
+    }
+
+    /// リポジトリごとに、その名前の案件を作る（前の版からの移行）
+    fn from_old(links: Vec<OldLink>, local_repos: Vec<RepoRef>) -> Self {
+        let mut cases = Self::default();
+        let linked = links.into_iter().map(|l| (l.repo, Some(l.project)));
+        let local = local_repos.into_iter().map(|r| (r, None));
+        for (repo, project) in linked.chain(local) {
+            let id = match cases.case_of(repo.id) {
+                Some(case) => case.id,
+                None => {
+                    let id = cases.add(repo.short_name());
+                    cases.add_repo(id, repo);
+                    id
+                }
+            };
+            if let Some(project) = project {
+                cases.add_project(id, project);
+            }
+        }
+        cases.cases.iter_mut().for_each(Case::link_all);
+        cases
+    }
+
+    /// 保存ファイルを読む（なければ None）
+    fn load_from(path: &Path) -> Result<Option<Self>, String> {
+        let text = store::read(path).map_err(|e| format!("案件を読めません（{e}）"))?;
+        let Some(text) = text else {
+            return Ok(None);
+        };
+        let mut file: CasesFile = serde_json::from_str(&text)
+            .map_err(|e| format!("案件のファイルが壊れています（{e}）"))?;
+        if file.version > FILE_VERSION {
+            return Err(format!(
+                "案件のファイルが新しい版（{}）で書かれています。アプリを更新してください",
+                file.version
+            ));
+        }
+        // 版 1 には線がなく、案件の中はすべてつながっているものとして描いていた
+        if file.version < 2 {
+            file.cases.iter_mut().for_each(Case::link_all);
+        }
+        Ok(Some(Self { cases: file.cases }))
+    }
+
+    fn save_to(&self, path: &Path) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(&CasesFile {
+            version: FILE_VERSION,
+            cases: self.cases.clone(),
+        })
+        .map_err(|e| e.to_string())?;
+        store::write(path, &json).map_err(|e| format!("案件を保存できません（{e}）"))
+    }
+}
+
+/// 前の版の関連付けを読む（なければ空）
+fn load_old_links(path: &Path) -> Result<Vec<OldLink>, String> {
+    let text = store::read(path).map_err(|e| format!("前の版の関連付けを読めません（{e}）"))?;
+    let Some(text) = text else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_str::<OldLinksFile>(&text)
+        .map(|file| file.links)
+        .map_err(|e| format!("前の版の関連付けのファイルが壊れています（{e}）"))
+}
+
+/// 既定の保存先から読む。案件のファイルがまだなければ空
+pub fn load() -> Result<Cases, String> {
+    Ok(Cases::load_from(&store::path(FILE_NAME)?)?.unwrap_or_default())
+}
+
+/// 既定の保存先から読む。案件のファイルがまだなければ、前の版の関連付けから作って保存する
+/// （前の版のファイルは消さない）。`local_repos` はローカルのフォルダを関連付けたリポジトリ
+pub fn load_or_migrate(local_repos: Vec<RepoRef>) -> Result<Cases, String> {
+    let path = store::path(FILE_NAME)?;
+    if let Some(cases) = Cases::load_from(&path)? {
+        return Ok(cases);
+    }
+    let cases = Cases::from_old(
+        load_old_links(&store::path(OLD_LINKS_FILE_NAME)?)?,
+        local_repos,
+    );
+    cases.save_to(&path)?;
+    Ok(cases)
+}
+
+/// 既定の保存先に書く
+pub fn save(cases: &Cases) -> Result<(), String> {
+    cases.save_to(&store::path(FILE_NAME)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    fn repo(id: u64) -> RepoRef {
+        RepoRef {
+            id,
+            full_name: format!("owner/repo{id}"),
+        }
+    }
+
+    fn project(space: &str, id: u64) -> ProjectRef {
+        ProjectRef {
+            space: space.into(),
+            id,
+            key: format!("P{id}"),
+            name: format!("プロジェクト{id}"),
+        }
+    }
+
+    #[test]
+    fn repo_belongs_to_only_one_case() {
+        let mut cases = Cases::default();
+        let a = cases.add("A");
+        let b = cases.add("B");
+        cases.add_repo(a, repo(1));
+        cases.add_repo(a, repo(2));
+        cases.add_repo(b, repo(1));
+        assert_eq!(cases.case_of(1).unwrap().id, b);
+        assert_eq!(cases.get(a).unwrap().repos, [repo(2)]);
+        // ない案件に入れようとしても、いまの案件から消えない
+        cases.add_repo(99, repo(1));
+        assert_eq!(cases.case_of(1).unwrap().id, b);
+        cases.remove_repo(b, 1);
+        assert!(cases.case_of(1).is_none());
+    }
+
+    #[test]
+    fn keeps_many_projects_and_shares_without_duplicates() {
+        let mut cases = Cases::default();
+        let id = cases.add("A");
+        cases.add_project(id, project("a.backlog.jp", 1));
+        // 同じ ID でもスペースが違えば別のプロジェクト
+        cases.add_project(id, project("b.backlog.com", 1));
+        cases.add_project(id, project("a.backlog.jp", 1));
+        assert_eq!(cases.get(id).unwrap().projects.len(), 2);
+        cases.remove_project(id, &project("a.backlog.jp", 1));
+        assert_eq!(
+            cases.get(id).unwrap().projects,
+            [project("b.backlog.com", 1)]
+        );
+
+        cases.add_share(id, r"C:\共有\営業");
+        cases.add_share(id, r"c:\共有\営業");
+        cases.add_share(id, r"C:\共有\開発");
+        assert_eq!(cases.get(id).unwrap().shares.len(), 2);
+        cases.remove_share(id, r"C:\共有\営業");
+        assert_eq!(cases.get(id).unwrap().shares, [r"C:\共有\開発"]);
+    }
+
+    fn project_link(p: u64, repo_id: u64) -> Link {
+        Link::Project(ProjectLink::new(&project("a.backlog.jp", p), repo_id))
+    }
+
+    fn share_link(share: &str, repo_id: u64) -> Link {
+        Link::Share(ShareLink {
+            share: share.into(),
+            repo_id,
+        })
+    }
+
+    #[test]
+    fn links_follow_what_is_in_the_case() {
+        let mut cases = Cases::default();
+        let (a, b) = (cases.add("A"), cases.add("B"));
+        for id in [1, 2] {
+            cases.add_repo(a, repo(id));
+            cases.add_project(a, project("a.backlog.jp", id * 10));
+        }
+        cases.add_share(a, r"C:\共有");
+        for link in [
+            project_link(10, 1),
+            project_link(10, 1), // 2 回つないでも 1 本
+            project_link(10, 2),
+            project_link(20, 2),
+            project_link(99, 1), // 案件にないもの
+            share_link(r"C:\共有", 1),
+            share_link(r"C:\共有", 2),
+        ] {
+            cases.link(a, link);
+        }
+        let count = |cases: &Cases, id| {
+            let case = cases.get(id).unwrap();
+            (case.project_links.len(), case.share_links.len())
+        };
+        assert_eq!(count(&cases, a), (3, 2));
+        let linked = cases.get(a).unwrap();
+        assert_eq!(
+            linked.repos_of_project(&project("a.backlog.jp", 20)),
+            [&repo(2)]
+        );
+        assert_eq!(linked.repos_of_share(r"C:\共有").len(), 2);
+
+        // 入れ直しても線は残り、線を外しても箱は残る
+        cases.add_repo(a, repo(1));
+        cases.unlink(a, &project_link(20, 2));
+        assert_eq!(count(&cases, a), (2, 2));
+        assert_eq!(cases.get(a).unwrap().projects.len(), 2);
+        // ほかの案件へ移すと、前の案件での線は消える
+        cases.add_repo(b, repo(2));
+        assert_eq!((count(&cases, a), count(&cases, b)), ((1, 1), (0, 0)));
+        cases.remove_project(a, &project("a.backlog.jp", 10));
+        cases.remove_share(a, r"C:\共有");
+        assert_eq!(count(&cases, a), (0, 0));
+    }
+
+    #[test]
+    fn makes_cases_from_old_links() {
+        let link = |r, p| OldLink {
+            repo: repo(r),
+            project: project("a.backlog.jp", p),
+        };
+        let cases = Cases::from_old(vec![link(1, 10), link(1, 20)], vec![repo(2), repo(1)]);
+        let summary: Vec<_> = cases
+            .iter()
+            .map(|c| (c.name.as_str(), c.repos.len(), c.project_links.len()))
+            .collect();
+        assert_eq!(summary, [("repo1", 1, 2), ("repo2", 1, 0)]);
+    }
+
+    #[test]
+    fn saves_and_loads_file() {
+        let dir = std::env::temp_dir().join(format!("project-bridge-cases-{}", std::process::id()));
+        let path = dir.join(FILE_NAME);
+        assert_eq!(Cases::load_from(&path), Ok(None));
+        let mut cases = Cases::default();
+        let id = cases.add("販売システム");
+        cases.add_repo(id, repo(1));
+        cases.add_project(id, project("a.backlog.jp", 10));
+        cases.add_share(id, r"C:\共有");
+        cases.link(id, project_link(10, 1));
+        cases.save_to(&path).unwrap();
+        assert_eq!(Cases::load_from(&path), Ok(Some(cases)));
+
+        // 線のない版は、すべてつながった状態で読む
+        fs::write(
+            &path,
+            r#"{"version":1,"cases":[{"id":1,"name":"A","projects":[{"space":"a.backlog.jp","id":10,"key":"P","name":"P"}],"repos":[{"id":1,"full_name":"o/a"},{"id":2,"full_name":"o/b"}],"shares":["C:\\s"]}]}"#,
+        )
+        .unwrap();
+        let old = Cases::load_from(&path).unwrap().unwrap();
+        let old = old.get(1).unwrap();
+        assert_eq!((old.project_links.len(), old.share_links.len()), (2, 2));
+
+        fs::write(&path, r#"{"version":99,"cases":[]}"#).unwrap();
+        assert!(Cases::load_from(&path).is_err());
+
+        // 前の版のファイル
+        let old = dir.join(OLD_LINKS_FILE_NAME);
+        assert_eq!(load_old_links(&old).unwrap().len(), 0);
+        fs::write(
+            &old,
+            r#"{"version":1,"links":[{"repo":{"id":1,"full_name":"owner/repo1"},"project":{"space":"a.backlog.jp","id":10,"key":"P","name":"P"}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(load_old_links(&old).unwrap().len(), 1);
+        fs::write(&old, "{").unwrap();
+        assert!(load_old_links(&old).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

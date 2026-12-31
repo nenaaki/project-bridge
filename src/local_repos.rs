@@ -8,15 +8,15 @@
 //! git は読み取りにだけ使い、リポジトリの中身は変えない。
 //!
 //! 保存先は `%APPDATA%\project-bridge\local_repos.json`。フォルダの場所は PC ごとに違うので、
-//! Backlog との関連付け（`links.json`）とは分ける。
+//! 案件（`cases.json`）とは分ける。
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use serde::{Deserialize, Serialize};
 
+use crate::cases::RepoRef;
 use crate::cli::{self, CliError};
-use crate::links::RepoRef;
 use crate::store;
 
 /// 保存ファイルの形の版（形を変えたら上げて、読むときに移し替える）
@@ -187,7 +187,7 @@ impl LocalStatus {
     pub fn message(&self) -> String {
         match self {
             Self::Ready(state) => state.message(),
-            Self::WslStopped => "WSL が止まっています。「再確認」で起動して確かめます".into(),
+            Self::WslStopped => "WSL が止まっています（「再確認」で起動）".into(),
             Self::Error(e) => format!("確認に失敗しました: {e}"),
         }
     }

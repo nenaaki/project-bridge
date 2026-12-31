@@ -22,7 +22,7 @@ pub fn tools() -> Value {
         {
             "name": "current_project",
             "title": "いまのプロジェクト",
-            "description": "いま開いているフォルダに対応する GitHub のリポジトリと、関連付けた Backlog のプロジェクトを返す。",
+            "description": "いま開いているフォルダに対応する案件を返す。案件に入っている Backlog のプロジェクト・GitHub のリポジトリとこの PC での場所・共有フォルダの場所と、どの Backlog・共有フォルダがどのリポジトリに対応するかがわかる。",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "annotations": read_only,
         },
@@ -30,7 +30,7 @@ pub fn tools() -> Value {
             "name": "project_status",
             "title": "プロジェクトの状態",
             "description": "いまのプロジェクトの状態を判断するための事実をまとめて返す。\
-    コード（ブランチ・未コミットの変更・最後のコミット）、ナレッジ（OKF の版・ページ数・最後の更新・原本と接続中か切り離し済みか）、\
+    開いているリポジトリのコード（ブランチ・未コミットの変更・最後のコミット）、案件のリポジトリのナレッジ（OKF の版・ページ数・最後の更新・原本と接続中か切り離し済みか）、\
     Backlog（状態ごとの課題数・期限切れの数・最後に更新された課題）。評価は含まない。取れなかったものは理由を返す。",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "annotations": read_only,
@@ -38,7 +38,7 @@ pub fn tools() -> Value {
         {
             "name": "backlog_issues",
             "title": "Backlog の課題の一覧",
-            "description": "いまのプロジェクトの Backlog の課題を、更新の新しい順に返す。既定では完了したものを除く。",
+            "description": "いまの案件の Backlog の課題を、プロジェクトごとに更新の新しい順で返す。既定では完了したものを除く。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -49,8 +49,8 @@ pub fn tools() -> Value {
                         "description": "open は完了以外（既定）、all は完了も含む",
                     },
                     "assigned_to_me": {"type": "boolean", "description": "true なら、利用者が担当のものだけ"},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "返す件数（既定 20）"},
-                    "offset": {"type": "integer", "minimum": 0, "description": "飛ばす件数（続きを見るとき）"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "プロジェクトごとに返す件数（既定 20）"},
+                    "offset": {"type": "integer", "minimum": 0, "description": "プロジェクトごとに飛ばす件数（続きを見るとき）"},
                 },
                 "additionalProperties": false,
             },
@@ -59,7 +59,7 @@ pub fn tools() -> Value {
         {
             "name": "backlog_issue",
             "title": "Backlog の課題の詳細",
-            "description": "いまのプロジェクトの Backlog の課題 1 件の、詳細と新しいコメント（最大 20 件）を返す。",
+            "description": "いまの案件の Backlog の課題 1 件の、詳細と新しいコメント（最大 20 件）を返す。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
