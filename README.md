@@ -435,28 +435,33 @@ src/
   ipc.rs           # アプリと中継コマンドのやり取り（名前付きパイプ）
   mcp.rs           # MCP のやり取りと、ツールの一覧
   bin/project-bridge-mcp.rs  # 中継コマンド（Claude Code が起動する）
-  gateway.rs       # ツールの依頼を受けて実行する。いまの案件を決める
-  backlog_issues.rs # Backlog の課題を読んで文章にする
-  knowledge.rs     # リポジトリのナレッジ（OKF）の事実を集める
-  github_api.rs    # GitHub への問い合わせ（gh）。GET と GraphQL の query だけ
-  github_issues.rs # GitHub の Issue を読んで文章にする（読み取り専用）
-  github_rules.rs  # GitHub のブランチと PR のルールを読む（読み取り専用）
-  main.rs          # 入口。画面（GPUI のビュー）、ウィンドウの開閉、トレイとのつなぎ込み
+  main.rs          # 入口。トレイとウィンドウの開閉だけ
   tray.rs          # タスクトレイのアイコンとメニュー
-  claude_clients.rs # Windows と WSL ごとの Claude Code から使えるかの確認（claude mcp get）
-  claude_auth.rs   # Claude のサブスクを確かめる（claude auth status）
-  github_auth.rs   # GitHub のログイン状態・ブラウザログイン（gh auth）・リポジトリ一覧（gh api）
-  backlog.rs       # Backlog の接続の確認と認証情報の保存（複数スペース）・プロジェクト一覧
-  backlog_oauth.rs # Backlog の OAuth 2.0 のログイン（許可の受け取り・トークンの発行と更新）
-  cases.rs         # 案件（cases.json に保存）
-  project_usage.rs # Backlog のプロジェクトの使い方（用途・閲覧範囲・AI の書き込みの可否・メモ）
-  workflow.rs      # ブランチと PR の運用。GitHub のルールが許す範囲と合わせる
-  case_view.rs     # 案件の画面（つながりの図、足すものを選ぶ欄）
-  case_drag.rs     # 図で、箱をつかんでつなぐ・入れる・移す操作
-  case_map.rs      # つながりの図の、箱の並べ方・線の形・動きの計算
-  text_input.rs    # 日本語を打てる 1 行の入力欄
-  local_repos.rs   # ローカルリポジトリ（Windows・WSL）の関連付けと状態（local_repos.json に保存）
-  scroll.rs        # ホイールで、画面全体と中の一覧のどちらを動かすかを決める
+  state/           # 画面から切り離した状態（GPUI の Entity）。mod.rs の AppState が一式を持つ
+    claude.rs      #   Claude のサブスクを使えるか
+    claude_code.rs #   Claude Code との連携（待ち受けと、使えるかの確認）
+    github.rs      #   GitHub のログインと、読んだもの（リポジトリの一覧・ルール・Issue の数）
+    backlog.rs     #   Backlog のスペースの登録と、プロジェクトの一覧
+    workspace.rs   #   案件と、作業場所・共有フォルダ（変えたらその場で保存する）
+  ui/              # 画面。mod.rs は上の帯と画面の切り替え
+    theme.rs       #   色
+    widgets.rs     #   どの画面でも使う部品（ボタン・札など）
+    text_input.rs  #   日本語（IME）を打てる 1 行の入力欄
+    scroll.rs      #   ホイールで、画面全体と中の一覧のどちらを動かすかを決める
+    settings/      #   接続の設定（サービスごとの欄と、キーを貼る簡易の入力欄 plain_input.rs）
+    case/          #   案件の画面
+      drag.rs      #     図でつかめるものと、つなげる組
+      forms/       #     開く欄（選ぶ・使い方・作業報告）。同時に開くのは 1 つだけ
+      map/         #     つながりの図（箱 cards.rs・並べ方の計算 layout.rs・組み立て scene.rs・線とマウス surface.rs）
+      rules.rs     #     ブランチと PR のルールと運用
+  gateway/         # ツールの依頼を受けて実行する（いまの案件 current.rs・状態の返事 report.rs・課題 tasks.rs・登録コマンド relay.rs）
+  backlog/         # Backlog（通信 client.rs・スペースの登録 spaces.rs・トークン tokens.rs・資格情報マネージャー secrets.rs・OAuth oauth.rs・課題 issues.rs）
+  github/          # GitHub（問い合わせ api.rs。GET と GraphQL の query だけ・ログイン auth.rs・Issue issues.rs・ルール rules.rs）
+  claude/          # Claude Code の CLI（サブスクの確認 auth.rs・Windows と WSL ごとの確認 clients.rs）
+  cases/           # 案件（中身 case.rs・全体の決まり collection.rs・保存と移行 file.rs・使い方 usage.rs・PR の運用 workflow.rs）
+  local/           # ローカルリポジトリ（場所と git location.rs・WSL wsl.rs・状態 status.rs・リモートの見分け remotes.rs・関連付け registry.rs・落としたフォルダ dropped.rs）
+  issue_text.rs    # 課題と Issue を文章にするときの共通の決まり
+  knowledge.rs     # リポジトリのナレッジ（OKF）の事実を集める（git grep で数えるだけ）
   store.rs         # 設定ファイル（%APPDATA%\project-bridge）の読み書きの共通処理
   cli.rs           # 外部コマンドを、コンソール窓を出さずに呼ぶ共通処理
 Cargo.toml

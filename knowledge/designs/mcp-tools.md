@@ -59,11 +59,11 @@ status: stable
 
 ## ツールを足すとき
 
-`mcp.rs` の `tools` と `gateway.rs` の `handle` の両方に書く。
+`mcp.rs` の `tools` と `gateway/mod.rs` の `handle` の両方に書く。
 
 ## どの Claude Code から使えるか
 
-「接続の設定」に、Windows と WSL のディストリビューションごとの状態を出す（`claude_clients.rs`）。
+「接続の設定」に、Windows と WSL のディストリビューションごとの状態を出す（`claude/clients.rs`）。
 
 - それぞれの `claude mcp get project-bridge` に尋ねる。Claude Code が中継コマンドを実際に起動するので、つながるかまでわかる。設定ファイルを読むだけでは、登録の有無しかわからない
 - WSL では、利用者のログインシェルを通して `claude` を探す。`/mnt/` の下に見つかるものは Windows の `claude` なので、入っていないとみなす
