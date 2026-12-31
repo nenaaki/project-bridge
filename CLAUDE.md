@@ -45,7 +45,7 @@ Windows 用のデスクトップアプリ（Rust）。アプリの目的は、�
 ## 環境
 
 - Rust **1.100**（edition 2024）。`rust-toolchain.toml` で固定している。gpui 0.3.0 が Rust 1.97 では未安定の機能を使うため
-- ターゲットは `x86_64-pc-windows-gnu`。リンクと `windres`（gpui のマニフェスト埋め込み）に WinLibs（MinGW-w64）を使う
+- ターゲットは `x86_64-pc-windows-gnu`。リンクと `windres`（gpui のマニフェストと、`build.rs` のアイコンの埋め込み）に WinLibs（MinGW-w64）を使う
 - ビルドには Windows SDK（10.0.26100）の `fxc.exe` が要る（gpui の描画部分がシェーダーをコンパイルするため）。ないと `Failed to find the Windows SDK` で止まる
 - 実行時に `claude`（Claude Code）・`gh`（GitHub CLI）・`git`・`wsl`（WSL のリポジトリがあるときだけ）を呼ぶ
 - Windows 11。シェルは PowerShell が主、Bash（Git Bash）も使える
@@ -61,6 +61,7 @@ src/
   bin/project-bridge-mcp.rs  # 中継コマンド（Claude Code が起動する）
   main.rs          # 入口。トレイとウィンドウの開閉だけ
   tray.rs          # タスクトレイのアイコンとメニュー
+  icon.rs          # アプリのアイコンの絵（トレイと、build.rs が exe に入れるもの）
   state/           # 画面から切り離した状態（GPUI の Entity）。mod.rs の AppState が一式を持つ
     claude.rs      #   Claude のサブスクを使えるか
     claude_code.rs #   Claude Code との連携（待ち受けと、使えるかの確認）

@@ -8,6 +8,9 @@ use std::sync::Arc;
 use async_channel::{Receiver, Sender};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+
+use crate::icon;
 
 /// トレイからの指示
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,23 +79,9 @@ fn on_tray_event(tx: Sender<TrayCommand>) -> impl Fn(TrayIconEvent) + Send + Syn
     }
 }
 
-/// アイコン画像（32×32 の青い丸に白い輪）。画像ファイルを持たずにその場で描く
+/// トレイに出る大きさちょうどで描く（縮められてにじまないように）
 fn make_icon() -> Result<Icon, String> {
-    const SIZE: u32 = 32;
-    let center = (SIZE as f32 - 1.0) / 2.0;
-    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let d = ((x as f32 - center).powi(2) + (y as f32 - center).powi(2)).sqrt();
-            let pixel = if d > 15.5 {
-                [0, 0, 0, 0]
-            } else if (8.0..=11.0).contains(&d) {
-                [0xff, 0xff, 0xff, 0xff]
-            } else {
-                [0x58, 0x65, 0xf2, 0xff]
-            };
-            rgba.extend_from_slice(&pixel);
-        }
-    }
-    Icon::from_rgba(rgba, SIZE, SIZE).map_err(|e| e.to_string())
+    // SAFETY: 画面の設定値を読むだけで、渡すポインタはない
+    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
+    Icon::from_rgba(icon::rgba(size), size, size).map_err(|e| e.to_string())
 }
