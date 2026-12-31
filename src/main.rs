@@ -7,6 +7,7 @@ mod claude;
 mod cli;
 mod gateway;
 mod github;
+mod icon;
 mod issue_text;
 mod knowledge;
 mod local;

@@ -69,7 +69,7 @@ Windows 11（x64）で動作を確かめています。
 |---|---|---|
 | [Rust](https://rustup.rs)（rustup） | ツールチェーンは **1.100**（`rust-toolchain.toml` で固定） | gpui 0.3.0 が Rust 1.97 では未安定の機能を使うため、1.100 が要る |
 | Rust のターゲット | `x86_64-pc-windows-gnu` | この組み合わせで確かめている |
-| [WinLibs](https://winlibs.com)（MinGW-w64 の gcc 一式） | 16.2.0（POSIX スレッド・UCRT 版） | リンクと、gpui がマニフェストを埋め込むのに使う `windres` のため |
+| [WinLibs](https://winlibs.com)（MinGW-w64 の gcc 一式） | 16.2.0（POSIX スレッド・UCRT 版） | リンクと、マニフェスト（gpui）とアイコン（`build.rs`）を埋め込むのに使う `windres` のため |
 | Windows SDK | 10.0.26100（デスクトップ C++ x64 の部分だけでよい） | gpui の描画部分（Direct3D 11）がビルド時にシェーダーを `fxc.exe` でコンパイルするため |
 
 ### 実行時に要るもの
@@ -437,6 +437,7 @@ src/
   bin/project-bridge-mcp.rs  # 中継コマンド（Claude Code が起動する）
   main.rs          # 入口。トレイとウィンドウの開閉だけ
   tray.rs          # タスクトレイのアイコンとメニュー
+  icon.rs          # アプリのアイコンの絵（トレイと、build.rs が exe に入れるもの）
   state/           # 画面から切り離した状態（GPUI の Entity）。mod.rs の AppState が一式を持つ
     claude.rs      #   Claude のサブスクを使えるか
     claude_code.rs #   Claude Code との連携（待ち受けと、使えるかの確認）

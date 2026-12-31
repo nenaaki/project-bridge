@@ -5,6 +5,7 @@
 ## 2026-12-31
 
 - コードを役割ごとのクラスとフォルダに分けた（GitHub の Issue #2）。動きは変えていない
+- アイコンを、「PjB」の文字（`j` の尾が `P` の下まで伸びて橋になる）にし、トレイと exe の両方に入れた（GitHub の Issue #4）
 - GitHub の Issue の一覧と詳細を読む MCP のツールを加えた
 - 図の Backlog の列をタスク管理の列にし、GitHub の Issue も入れられるようにした
 - Windows と WSL ごとの Claude Code から使えるかを、接続の設定と作業場所の箱に表示した
