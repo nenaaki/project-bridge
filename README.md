@@ -396,6 +396,7 @@ src/
 Cargo.toml
 rust-toolchain.toml  # Rust 1.100 に固定
 CLAUDE.md            # Claude Code 向けの作業メモ
+knowledge/           # ナレッジ（OKF 0.3）。目的・決めたことと理由・実装の仕組み。入口は index.md
 ```
 
 ### 使っている主なクレート

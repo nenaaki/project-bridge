@@ -73,6 +73,7 @@ src/
   scroll.rs        # ホイールで、画面全体と中の一覧のどちらを動かすかを決める
   store.rs         # 設定ファイル（%APPDATA%\project-bridge）の読み書きの共通処理
   cli.rs           # 外部コマンドを、コンソール窓を出さずに呼ぶ共通処理
+knowledge/         # このプロジェクトのナレッジ（OKF 0.3）。目的・決めたことと理由・実装の仕組み。入口は index.md
 target/            # ビルド成果物（Git 管理外）
 ```
 
