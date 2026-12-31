@@ -114,20 +114,8 @@ fn examine(folder: &Path, repos: &[RepoRef], target: Option<&RepoRef>) -> Result
         let location = local_repos::inspect(repo, folder)?;
         return Ok(Folder::Local(repo.clone(), location));
     }
-    let (location, remotes) = local_repos::identify(folder)?;
-    let by_name = repos.iter().find(|repo| {
-        remotes
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case(&repo.full_name))
-    });
-    // 名前で見つからなければ、GitHub で名前が変わったあとの古い URL かもしれないので 1 つずつ確かめる
-    by_name
-        .or_else(|| {
-            repos
-                .iter()
-                .find(|repo| local_repos::inspect(repo, folder).is_ok())
-        })
-        .map(|repo| Folder::Local(repo.clone(), location.clone()))
+    let (location, repo) = local_repos::find_origin(repos, folder)?;
+    repo.map(|repo| Folder::Local(repo.clone(), location.clone()))
         .ok_or_else(|| {
             format!(
                 "{} は、この案件のどのリポジトリのクローンでもありません。先にリポジトリを案件に入れてください",

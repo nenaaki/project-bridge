@@ -28,7 +28,7 @@ use std::time::Instant;
 
 use backlog::{BacklogStatus, Project};
 use backlog_oauth::OAuthApp;
-use case_view::CaseScreen;
+use case_view::{CaseScreen, Picking};
 use cases::{Cases, RepoRef};
 use claude_auth::AuthStatus;
 use github_auth::{GithubStatus, Repo};
@@ -142,6 +142,8 @@ struct MainView {
     filter_input: Entity<TextInput>,
     /// 共有フォルダがこの PC にあるか（入っていなければ確認中）
     share_found: HashMap<String, bool>,
+    /// 共有フォルダを確かめた回数（後から届いた古い結果を捨てるため）
+    share_check: u64,
     /// 案件に入れる候補にする Backlog のプロジェクト
     projects: ProjectList,
     /// リポジトリとローカルリポジトリの関連付け
@@ -210,6 +212,7 @@ impl MainView {
             name_input,
             filter_input,
             share_found: HashMap::new(),
+            share_check: 0,
             projects: ProjectList::NotLoaded,
             locals: LocalRepos::default(),
             local_info: HashMap::new(),
@@ -245,32 +248,18 @@ impl MainView {
 
     /// トレイアイコンのツールチップに出す一覧（Windows の上限 127 文字に収まる長さ）
     fn tray_tooltip(&self) -> String {
-        let claude = self.claude.as_ref().map(AuthStatus::is_ok);
-        let github = match &self.github {
-            GithubState::Done(status) => Some(status.is_ok()),
-            _ => None,
-        };
-        // Backlog は、登録したスペースが全部使えれば ✓。2 つ以上なら「使える数/登録数」も出す
-        let backlog = match &self.backlog {
-            Some(Ok(spaces)) if spaces.iter().all(|s| s.status.is_some()) => {
-                let ok = spaces.iter().filter(|s| s.is_ok()).count();
-                let total = spaces.len();
-                let count = if total > 1 {
-                    format!(" {ok}/{total}")
-                } else {
-                    String::new()
-                };
-                format!("{}{count}", mark(Some(total > 0 && ok == total)))
-            }
-            Some(Err(_)) => mark(Some(false)).to_string(),
-            _ => mark(None).to_string(),
-        };
-        format!(
-            "project-bridge\nClaude {}  GitHub {}  Backlog {}",
-            mark(claude),
-            mark(github),
-            backlog
-        )
+        let states = self.service_states().map(|(name, ok)| {
+            // Backlog のスペースが 2 つ以上なら「使える数/登録数」も出す
+            let count = match &self.backlog {
+                Some(Ok(spaces)) if name == "Backlog" && ok.is_some() && spaces.len() > 1 => {
+                    let ok = spaces.iter().filter(|s| s.is_ok()).count();
+                    format!(" {ok}/{}", spaces.len())
+                }
+                _ => String::new(),
+            };
+            format!("{name} {}{count}", mark(ok))
+        });
+        format!("project-bridge\n{}", states.join("  "))
     }
 
     /// `work` を裏のスレッドで動かし、終わったら `apply` で画面に反映する
@@ -518,20 +507,26 @@ impl MainView {
     /// 登録したスペースの一覧を読み、それぞれを確かめる
     fn load_backlog(&mut self, cx: &mut Context<Self>) {
         self.backlog = None;
-        Self::run_in_background(cx, backlog::list_spaces, |view, result, cx| match result {
-            Ok(spaces) => {
-                view.backlog = Some(Ok(spaces
-                    .iter()
-                    .map(|space| BacklogSpace {
-                        space: space.clone(),
-                        status: None,
-                    })
-                    .collect()));
-                for space in spaces {
-                    view.check_backlog_space(space, cx);
+        Self::run_in_background(cx, backlog::list_spaces, |view, result, cx| {
+            match result {
+                Ok(spaces) => {
+                    view.backlog = Some(Ok(spaces
+                        .iter()
+                        .map(|space| BacklogSpace {
+                            space: space.clone(),
+                            status: None,
+                        })
+                        .collect()));
+                    for space in spaces {
+                        view.check_backlog_space(space, cx);
+                    }
                 }
+                Err(e) => view.backlog = Some(Err(e)),
             }
-            Err(e) => view.backlog = Some(Err(e)),
+            // 読み終える前にプロジェクトを選び始めていたら、待たせていた一覧を取る
+            if view.screen.picking == Some(Picking::Project) {
+                view.load_projects(cx);
+            }
         });
         Self::run_in_background(
             cx,

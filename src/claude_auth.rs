@@ -108,7 +108,7 @@ pub fn check() -> AuthStatus {
     let output = match cli::run("claude", &["auth", "status", "--json"]) {
         Ok(output) => output,
         Err(CliError::NotFound) => return AuthStatus::CliNotFound,
-        Err(CliError::Spawn(e)) => return AuthStatus::Error(format!("起動できません（{e}）")),
+        Err(e) => return AuthStatus::Error(e.message("claude")),
     };
 
     // ログインしていないときは終了コード 1 でも JSON を出すので、先に出力を読む

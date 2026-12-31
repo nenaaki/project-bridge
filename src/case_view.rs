@@ -220,10 +220,16 @@ impl MainView {
     }
 
     /// 登録した Backlog のスペースごとに、プロジェクトの一覧を取る
-    fn load_projects(&mut self, cx: &mut Context<Self>) {
+    pub fn load_projects(&mut self, cx: &mut Context<Self>) {
         let spaces: Vec<String> = match &self.backlog {
+            // スペースの一覧を読み終えたら、`load_backlog` がもう一度呼ぶ
+            None => return,
             Some(Ok(spaces)) => spaces.iter().map(|s| s.space.clone()).collect(),
-            _ => Vec::new(),
+            Some(Err(e)) => {
+                self.projects = ProjectList::Loaded(vec![("Backlog".into(), Err(e.clone()))]);
+                cx.notify();
+                return;
+            }
         };
         self.projects = ProjectList::Loading;
         Self::run_in_background(
@@ -294,6 +300,8 @@ impl MainView {
     /// 共有フォルダがあるかを確かめる（あるかどうかだけを見る）
     pub fn check_shares(&mut self, cx: &mut Context<Self>) {
         let shares: Vec<String> = self.cases.iter().flat_map(|c| c.shares.clone()).collect();
+        self.share_check += 1;
+        let check = self.share_check;
         Self::run_in_background(
             cx,
             move || {
@@ -305,7 +313,12 @@ impl MainView {
                     })
                     .collect()
             },
-            |view, found, _| view.share_found = found,
+            move |view, found, _| {
+                // 遅れて届いた古い結果で、あとから入れたフォルダの結果を消さない
+                if view.share_check == check {
+                    view.share_found = found;
+                }
+            },
         );
     }
 
@@ -530,12 +543,12 @@ impl MainView {
                 }),
             ));
 
+        // 線の上に出す「外す」は、箱より手前に描く
+        let unlink = self.unlink_button(case.id, &lines, cx);
         let mut canvas = self
             .map_surface(lines, map.column_width, cx)
             .w(px(width))
             .h(px(map.height));
-        // 線の上に出す「外す」は、箱より手前に描く
-        let unlink = self.unlink_button(case, &repos, shares, &map, cx);
         let place = |position: &Position, card: Card| map_box(position, map.column_width, card);
 
         if case.projects.is_empty() {
@@ -828,22 +841,14 @@ impl MainView {
     }
 
     /// 選んだ線の真ん中に出す「外す」
-    fn unlink_button(
-        &self,
-        case: &Case,
-        repos: &[RepoView],
-        shares: &[String],
-        map: &case_map::Map,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    fn unlink_button(&self, id: u64, lines: &[MapLine], cx: &mut Context<Self>) -> Option<Div> {
         const WIDTH: f32 = 44.;
         const HEIGHT: f32 = 24.;
         let selected = self.screen.selected_link.clone()?;
-        let line = map_lines(case, repos, shares, map)
-            .into_iter()
+        let line = lines
+            .iter()
             .find(|line| line.link.as_ref() == Some(&selected))?;
         let middle = line.curve.middle();
-        let id = case.id;
         Some(
             div()
                 .absolute()

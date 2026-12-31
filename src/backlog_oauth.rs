@@ -252,7 +252,7 @@ fn request_tokens(
     form.push(("client_secret", &app.client_secret));
 
     let url = format!("https://{space}/api/v2/oauth2/token");
-    let mut response = crate::backlog::http_agent()
+    let mut response = crate::backlog::HTTP_AGENT
         .post(&url)
         .send_form(form)
         .map_err(|e| TokenError::Other(format!("Backlog に接続できません（{e}）")))?;

@@ -18,6 +18,8 @@ use crate::store;
 /// 保存ファイルの形の版（形を変えたら上げて、読むときに移し替える）
 const FILE_VERSION: u32 = 2;
 const FILE_NAME: &str = "cases.json";
+/// エラー文に出す、ファイルの中身の名前
+const FILE_LABEL: &str = "案件";
 /// 前の版の、リポジトリと Backlog のプロジェクトの関連付け
 const OLD_LINKS_FILE_NAME: &str = "links.json";
 
@@ -334,18 +336,10 @@ impl Cases {
 
     /// 保存ファイルを読む（なければ None）
     fn load_from(path: &Path) -> Result<Option<Self>, String> {
-        let text = store::read(path).map_err(|e| format!("案件を読めません（{e}）"))?;
-        let Some(text) = text else {
+        let Some(mut file) = store::read_json::<CasesFile>(path, FILE_LABEL)? else {
             return Ok(None);
         };
-        let mut file: CasesFile = serde_json::from_str(&text)
-            .map_err(|e| format!("案件のファイルが壊れています（{e}）"))?;
-        if file.version > FILE_VERSION {
-            return Err(format!(
-                "案件のファイルが新しい版（{}）で書かれています。アプリを更新してください",
-                file.version
-            ));
-        }
+        store::check_version(file.version, FILE_VERSION, FILE_LABEL)?;
         // 版 1 には線がなく、案件の中はすべてつながっているものとして描いていた
         if file.version < 2 {
             file.cases.iter_mut().for_each(Case::link_all);
@@ -354,24 +348,18 @@ impl Cases {
     }
 
     fn save_to(&self, path: &Path) -> Result<(), String> {
-        let json = serde_json::to_string_pretty(&CasesFile {
+        let file = CasesFile {
             version: FILE_VERSION,
             cases: self.cases.clone(),
-        })
-        .map_err(|e| e.to_string())?;
-        store::write(path, &json).map_err(|e| format!("案件を保存できません（{e}）"))
+        };
+        store::write_json(path, FILE_LABEL, &file)
     }
 }
 
 /// 前の版の関連付けを読む（なければ空）
 fn load_old_links(path: &Path) -> Result<Vec<OldLink>, String> {
-    let text = store::read(path).map_err(|e| format!("前の版の関連付けを読めません（{e}）"))?;
-    let Some(text) = text else {
-        return Ok(Vec::new());
-    };
-    serde_json::from_str::<OldLinksFile>(&text)
-        .map(|file| file.links)
-        .map_err(|e| format!("前の版の関連付けのファイルが壊れています（{e}）"))
+    let file = store::read_json::<OldLinksFile>(path, "前の版の関連付け")?;
+    Ok(file.map_or_else(Vec::new, |file| file.links))
 }
 
 /// 既定の保存先から読む。案件のファイルがまだなければ空

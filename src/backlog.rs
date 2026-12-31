@@ -14,10 +14,10 @@
 //! アクセストークンは 1 時間で切れるので保存せず、メモリーにだけ持つ。
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::backlog_oauth::{self, OAuthApp, Session, TokenError, Tokens};
 
@@ -46,8 +46,8 @@ pub const MYSELF: &str = "/api/v2/users/myself";
 /// Backlog のスペースとして受け付けるドメイン
 const BACKLOG_DOMAINS: [&str; 3] = [".backlog.jp", ".backlog.com", ".backlogtool.com"];
 
-/// 保存する接続情報
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 保存する接続情報（秘密情報なので Debug は付けない）
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct Credentials {
     /// スペースのホスト名（例: example.backlog.jp）
     pub space: String,
@@ -249,8 +249,11 @@ enum ApiError {
     Other(String),
 }
 
-/// Backlog を呼ぶ HTTP クライアント。400 台・500 台もエラーにせず、応答として返す
-pub(crate) fn http_agent() -> ureq::Agent {
+/// Backlog を呼ぶ HTTP クライアント。接続を使い回せるよう、アプリで 1 つだけ作る
+pub(crate) static HTTP_AGENT: LazyLock<ureq::Agent> = LazyLock::new(new_http_agent);
+
+/// 400 台・500 台もエラーにせず、応答として返すクライアントを作る
+fn new_http_agent() -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
     // 社内プロキシの証明書なども通るよう、Windows の証明書ストアを使う
@@ -277,7 +280,7 @@ fn http_get(
     secret: &str,
 ) -> Result<(u16, String), ApiError> {
     let hide = |e: &dyn std::fmt::Display| ApiError::Other(hide_key(&e.to_string(), secret));
-    let mut response = http_agent()
+    let mut response = HTTP_AGENT
         .get(format!("https://{space}{path}"))
         .header(header.0, header.1)
         .call()
@@ -571,7 +574,7 @@ mod tests {
         save(&a).unwrap();
         save(&b).unwrap();
         assert_eq!(list_spaces().unwrap(), [a.space.clone(), b.space.clone()]);
-        assert_eq!(load(&b.space).unwrap(), b);
+        assert!(load(&b.space).unwrap() == b);
 
         // 同じスペースを登録し直すと、キーだけ置き換わり、一覧は増えない
         let a2 = Credentials {
@@ -580,7 +583,7 @@ mod tests {
         };
         save(&a2).unwrap();
         assert_eq!(list_spaces().unwrap().len(), 2);
-        assert_eq!(load(&a.space).unwrap(), a2);
+        assert!(load(&a.space).unwrap() == a2);
 
         delete(&a.space).unwrap();
         assert_eq!(list_spaces().unwrap(), std::slice::from_ref(&b.space));

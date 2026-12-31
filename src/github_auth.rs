@@ -109,7 +109,7 @@ pub fn check() -> GithubStatus {
     ) {
         Ok(output) => output,
         Err(CliError::NotFound) => return GithubStatus::CliNotFound,
-        Err(CliError::Spawn(e)) => return GithubStatus::Error(format!("起動できません（{e}）")),
+        Err(e) => return GithubStatus::Error(e.message("gh")),
     };
     let stdout = String::from_utf8_lossy(&output.stdout);
     if !stdout.trim().is_empty() {
@@ -158,8 +158,6 @@ pub struct Repo {
     pub in_org: bool,
     pub permission: Permission,
     pub description: Option<String>,
-    /// ブラウザで開く URL
-    pub url: String,
 }
 
 /// `GET /user/repos` の応答のうち、使う項目だけ
@@ -169,7 +167,6 @@ struct RawRepo {
     full_name: String,
     #[serde(default)]
     private: bool,
-    html_url: String,
     #[serde(default)]
     description: Option<String>,
     owner: RawOwner,
@@ -213,7 +210,6 @@ impl From<RawRepo> for Repo {
             in_org: raw.owner.kind == "Organization",
             permission,
             description: raw.description.filter(|d| !d.trim().is_empty()),
-            url: raw.html_url,
         }
     }
 }
@@ -232,7 +228,7 @@ pub fn parse_repos(output: &str) -> Result<Vec<Repo>, String> {
 /// 最近 push された順に取る（UI スレッドでは呼ばない）
 pub fn list_repos() -> Result<Vec<Repo>, String> {
     // クエリは -f で渡す（GET なので URL のクエリになる。& を引数に書かずに済む）
-    let output = match cli::run(
+    let output = cli::run(
         "gh",
         &[
             "api",
@@ -247,11 +243,8 @@ pub fn list_repos() -> Result<Vec<Repo>, String> {
             "-f",
             "sort=pushed",
         ],
-    ) {
-        Ok(output) => output,
-        Err(CliError::NotFound) => return Err("gh コマンドが見つかりません".into()),
-        Err(CliError::Spawn(e)) => return Err(format!("gh を起動できません（{e}）")),
-    };
+    )
+    .map_err(|e| e.message("gh"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("一覧を取れませんでした: {}", stderr.trim()));

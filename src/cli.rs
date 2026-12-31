@@ -12,6 +12,16 @@ pub enum CliError {
     Spawn(io::Error),
 }
 
+impl CliError {
+    /// 画面に出す説明文
+    pub fn message(&self, program: &str) -> String {
+        match self {
+            Self::NotFound => format!("{program} コマンドが見つかりません"),
+            Self::Spawn(e) => format!("{program} を起動できません（{e}）"),
+        }
+    }
+}
+
 /// コンソール窓を出さない設定をする
 fn hide_window(command: &mut Command) {
     #[cfg(windows)]

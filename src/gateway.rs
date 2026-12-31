@@ -12,7 +12,7 @@ use serde::Deserialize;
 use crate::backlog_issues;
 use crate::cases::{self, Case, Cases, ProjectRef, RepoRef};
 use crate::knowledge;
-use crate::local_repos::{self, LocalRepos, LocalStatus, Location};
+use crate::local_repos::{self, LocalRepos, Location};
 
 /// 待ち受けを始める
 pub fn start() -> Result<(), String> {
@@ -237,11 +237,10 @@ impl CurrentProject {
 
 /// 案件のほかのリポジトリのナレッジ。止まっている WSL は起動しない
 fn other_knowledge(location: &Location) -> Response {
-    match local_repos::check(location, false) {
-        LocalStatus::Ready(_) => knowledge::describe(location),
-        LocalStatus::WslStopped => Err("WSL が止まっている".into()),
-        LocalStatus::Error(e) => Err(e),
+    if local_repos::wsl_stopped(location) {
+        return Err("WSL が止まっている".into());
     }
+    knowledge::describe(location)
 }
 
 /// 課題キーの前半が、プロジェクトキーと合うもの
@@ -293,13 +292,7 @@ fn current_project(folder: &Path) -> Result<CurrentProject, String> {
     let (location, remotes) = local_repos::identify(folder)?;
     let cases = cases::load()?;
     let locals = local_repos::load()?;
-    let repo = find_repo(&location, &remotes, &locals, &cases)?;
-    let case = cases.case_of(repo.id).cloned().ok_or_else(|| {
-        format!(
-            "{} はどの案件にも入っていません。利用者に、project-bridge の画面で案件に追加するよう伝えてください",
-            repo.full_name
-        )
-    })?;
+    let (repo, case) = in_case(find_repo(&location, &remotes, &locals, &cases)?, &cases)?;
     let others = case
         .repos
         .iter()
@@ -312,6 +305,23 @@ fn current_project(folder: &Path) -> Result<CurrentProject, String> {
         case,
         others,
     })
+}
+
+/// リポジトリの入っている案件。リポジトリの表示用の名前は、画面と同じ案件のほうの控えにする
+/// （作業場所のほうの控えは、名前が変わったあとも古いままのことがある）
+fn in_case(repo: RepoRef, cases: &Cases) -> Result<(RepoRef, Case), String> {
+    cases
+        .case_of(repo.id)
+        .and_then(|case| {
+            let repo = case.repos.iter().find(|r| r.id == repo.id)?;
+            Some((repo.clone(), case.clone()))
+        })
+        .ok_or_else(|| {
+            format!(
+                "{} はどの案件にも入っていません。利用者に、project-bridge の画面で案件に追加するよう伝えてください",
+                repo.full_name
+            )
+        })
 }
 
 /// フォルダに対応するリポジトリを探す。関連付けたフォルダならそれを使い、
@@ -384,6 +394,19 @@ mod tests {
         assert_eq!(find(r"C:\worktree", &["example/fork"]), Ok(2));
         assert!(find(r"C:\worktree", &["example/app", "example/fork"]).is_err());
         assert!(find(r"C:\other", &["example/other"]).is_err());
+    }
+
+    #[test]
+    fn uses_repo_name_in_the_case() {
+        let mut cases = Cases::default();
+        let id = cases.add("A");
+        cases.add_repo(id, repo(1, "example/new-name"));
+        let (found, case) = in_case(repo(1, "example/old-name"), &cases).unwrap();
+        assert_eq!(
+            (found.full_name.as_str(), case.id),
+            ("example/new-name", id)
+        );
+        assert!(in_case(repo(2, "example/other"), &cases).is_err());
     }
 
     fn project(space: &str, key: &str) -> ProjectRef {

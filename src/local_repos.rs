@@ -16,7 +16,7 @@ use std::process::Output;
 use serde::{Deserialize, Serialize};
 
 use crate::cases::RepoRef;
-use crate::cli::{self, CliError};
+use crate::cli;
 use crate::store;
 
 /// 保存ファイルの形の版（形を変えたら上げて、読むときに移し替える）
@@ -143,10 +143,7 @@ fn output(program: &str, args: &[&str]) -> Result<Output, String> {
     let mut command = cli::command(program, args);
     // wsl.exe 自身のメッセージは、指定しないと UTF-16 で出る
     command.env("WSL_UTF8", "1");
-    cli::output(command).map_err(|e| match e {
-        CliError::NotFound => format!("{program} コマンドが見つかりません"),
-        CliError::Spawn(e) => format!("{program} を起動できません（{e}）"),
-    })
+    cli::output(command).map_err(|e| e.message(program))
 }
 
 /// 成功していれば標準出力を、失敗していればその理由を返す
@@ -234,10 +231,7 @@ fn parse_status(output: &str) -> GitState {
 /// 状態を確かめる（UI スレッドでは呼ばない）。
 /// `start_wsl` が false なら、止まっている WSL は起動せずに `WslStopped` を返す
 pub fn check(location: &Location, start_wsl: bool) -> LocalStatus {
-    if let Location::Wsl { distro, .. } = location
-        && !start_wsl
-        && !wsl_running(distro)
-    {
+    if !start_wsl && wsl_stopped(location) {
         return LocalStatus::WslStopped;
     }
     match location.git(&["status", "--porcelain=v2", "--branch"]) {
@@ -246,40 +240,70 @@ pub fn check(location: &Location, start_wsl: bool) -> LocalStatus {
     }
 }
 
+/// WSL の中の場所で、その WSL が止まっているか（UI スレッドでは呼ばない）
+pub fn wsl_stopped(location: &Location) -> bool {
+    matches!(location, Location::Wsl { distro, .. } if !wsl_running(distro))
+}
+
 /// ディストリビューションが動いているか（1 つも動いていないと wsl.exe は失敗を返す）
 fn wsl_running(distro: &str) -> bool {
     run("wsl", &["--list", "--running", "--quiet"])
         .is_ok_and(|list| list.lines().any(|name| name.trim() == distro))
 }
 
-/// フォルダがあるリポジトリの一番上の場所
-fn top_level(folder: &Path) -> Result<Location, String> {
+/// フォルダがあるリポジトリの一番上の場所と、そのリモート
+fn open(folder: &Path) -> Result<(Location, Vec<RemoteRepo>), String> {
     let selected = Location::from_path(folder);
     let top = selected
         .git(&["rev-parse", "--show-toplevel"])
         .map_err(|e| format!("Git の作業フォルダとして開けません（{e}）"))?;
-    Ok(selected.with_path(top.trim_end_matches(['\r', '\n'])))
+    let location = selected.with_path(top.trim_end_matches(['\r', '\n']));
+    let remotes = remote_repos(&location.git(&["remote", "-v"])?);
+    Ok((location, remotes))
 }
 
 /// フォルダがあるリポジトリの一番上の場所と、リモートの `owner/name`（UI スレッドでは呼ばない）
 pub fn identify(folder: &Path) -> Result<(Location, Vec<String>), String> {
-    let location = top_level(folder)?;
-    let remotes = remote_repos(&location.git(&["remote", "-v"])?);
+    let (location, remotes) = open(folder)?;
     Ok((location, remotes.into_iter().map(|r| r.name).collect()))
+}
+
+/// フォルダがあるリポジトリの一番上の場所と、`repos` のうちそのクローン元のもの（UI スレッドでは呼ばない）
+pub fn find_origin<'a>(
+    repos: &'a [RepoRef],
+    folder: &Path,
+) -> Result<(Location, Option<&'a RepoRef>), String> {
+    let (location, remotes) = open(folder)?;
+    Ok((location, match_remotes(repos, &remotes, github_id)))
+}
+
+/// `repos` のうち、リモートが指すもの。`id_of` は GitHub に問い合わせるので、
+/// 名前で見つからないときだけ、リモートごとに 1 回呼ぶ
+fn match_remotes<'a>(
+    repos: &'a [RepoRef],
+    remotes: &[RemoteRepo],
+    id_of: impl Fn(&str) -> Option<u64>,
+) -> Option<&'a RepoRef> {
+    let by_name = repos.iter().find(|repo| {
+        remotes
+            .iter()
+            .any(|r| r.name.eq_ignore_ascii_case(&repo.full_name))
+    });
+    by_name.or_else(|| {
+        // GitHub で名前を変えたあとの古い URL かもしれないので、ID でも比べる
+        let ids: Vec<u64> = remotes
+            .iter()
+            .filter(|r| r.on_github)
+            .filter_map(|r| id_of(&r.name))
+            .collect();
+        repos.iter().find(|repo| ids.contains(&repo.id))
+    })
 }
 
 /// 選ばれたフォルダが `repo` のクローンかを確かめ、リポジトリの一番上の場所を返す（UI スレッドでは呼ばない）
 pub fn inspect(repo: &RepoRef, folder: &Path) -> Result<Location, String> {
-    let location = top_level(folder)?;
-    let remotes = remote_repos(&location.git(&["remote", "-v"])?);
-    if remotes
-        .iter()
-        .any(|r| r.name.eq_ignore_ascii_case(&repo.full_name))
-        // GitHub で名前を変えたあとの古い URL かもしれないので、ID でも比べる
-        || remotes
-            .iter()
-            .any(|r| r.on_github && github_id(&r.name) == Some(repo.id))
-    {
+    let (location, remotes) = open(folder)?;
+    if match_remotes(std::slice::from_ref(repo), &remotes, github_id).is_some() {
         return Ok(location);
     }
     let found = if remotes.is_empty() {
@@ -422,34 +446,25 @@ impl LocalRepos {
     }
 
     fn load_from(path: &Path) -> Result<Self, String> {
-        let text = store::read(path)
-            .map_err(|e| format!("ローカルリポジトリの関連付けを読めません（{e}）"))?;
-        let Some(text) = text else {
+        let Some(file) = store::read_json::<LocalReposFile>(path, FILE_LABEL)? else {
             return Ok(Self::default());
         };
-        let file: LocalReposFile = serde_json::from_str(&text)
-            .map_err(|e| format!("ローカルリポジトリの関連付けのファイルが壊れています（{e}）"))?;
-        if file.version > FILE_VERSION {
-            return Err(format!(
-                "ローカルリポジトリの関連付けのファイルが新しい版（{}）で書かれています。アプリを更新してください",
-                file.version
-            ));
-        }
+        store::check_version(file.version, FILE_VERSION, FILE_LABEL)?;
         Ok(Self { links: file.links })
     }
 
     fn save_to(&self, path: &Path) -> Result<(), String> {
-        let json = serde_json::to_string_pretty(&LocalReposFile {
+        let file = LocalReposFile {
             version: FILE_VERSION,
             links: self.links.clone(),
-        })
-        .map_err(|e| e.to_string())?;
-        store::write(path, &json)
-            .map_err(|e| format!("ローカルリポジトリの関連付けを保存できません（{e}）"))
+        };
+        store::write_json(path, FILE_LABEL, &file)
     }
 }
 
 const FILE_NAME: &str = "local_repos.json";
+/// エラー文に出す、ファイルの中身の名前
+const FILE_LABEL: &str = "ローカルリポジトリの関連付け";
 
 /// 既定の保存先から読む
 pub fn load() -> Result<LocalRepos, String> {
@@ -527,6 +542,30 @@ mod tests {
         ] {
             assert_eq!(name(url), None, "{url}");
         }
+    }
+
+    #[test]
+    fn matches_remotes_by_name_then_by_id_once() {
+        let repos = [repo(1, "example/web"), repo(2, "example/new-app")];
+        let asked = std::cell::RefCell::new(Vec::new());
+        let find = |urls: &[&str]| {
+            let remotes: Vec<RemoteRepo> = urls
+                .iter()
+                .filter_map(|url| parse_remote_url(url))
+                .collect();
+            let id_of = |name: &str| {
+                asked.borrow_mut().push(name.to_string());
+                (name == "example/old-app").then_some(2)
+            };
+            match_remotes(&repos, &remotes, id_of).map(|r| r.id)
+        };
+        assert_eq!(find(&["https://github.com/Example/Web.git"]), Some(1));
+        // SSH の別名のホストは、GitHub に問い合わせない
+        assert_eq!(find(&["git@github-work:example/other.git"]), None);
+        assert!(asked.borrow().is_empty());
+        // 名前が変わったリポジトリは ID で見つける。問い合わせは、リポジトリの数によらず 1 回
+        assert_eq!(find(&["https://github.com/example/old-app.git"]), Some(2));
+        assert_eq!(*asked.borrow(), ["example/old-app"]);
     }
 
     #[test]
