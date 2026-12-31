@@ -88,6 +88,7 @@ src/
   local/           # ローカルリポジトリ（場所と git location.rs・WSL wsl.rs・状態 status.rs・リモートの見分け remotes.rs・関連付け registry.rs・落としたフォルダ dropped.rs）
   issue_text.rs    # 課題と Issue を文章にするときの共通の決まり
   knowledge.rs     # リポジトリのナレッジ（OKF）の事実を集める（git grep で数えるだけ）
+  log.rs           # 起動・終了・エラーの記録（%APPDATA%\project-bridge\log.txt）
   store.rs         # 設定ファイル（%APPDATA%\project-bridge）の読み書きの共通処理
   cli.rs           # 外部コマンドを、コンソール窓を出さずに呼ぶ共通処理
 scripts/update.ps1 # ふだん使う版を %USERPROFILE%\.project-bridge に置き、起動し直す
@@ -103,6 +104,7 @@ target/            # ビルド成果物（Git 管理外）
 - CLI の呼び出しや通信など時間のかかる処理は、UI スレッドで行わない。`state/mod.rs` の `run_in_background` で裏のスレッドに回す
 - 資格情報マネージャーを使うテストは、サービス名が `project-bridge-test` になる（`#[cfg(test)]`）。アプリ本来の登録（`project-bridge`）には触れない
 - 秘密情報でない設定（関連付けなど）は `%APPDATA%\project-bridge\` に JSON で保存する。テストは一時フォルダに書き、`cases::load` / `cases::load_or_migrate` / `cases::save`・`local::load` / `local::save`（本物の保存先）は使わない
+- ログ（`log.rs`）には、アプリ自身の動きだけを書く。認証情報、課題・Issue の中身、サービスとのやり取りは書かない。panic は、文に処理中の文字列が入ることがあるので、場所だけを書く
 - MCP のためにポートを開かない。中継コマンドは MCP のやり取りだけを受け持ち、認証情報やツールの中身は持たせない（`gateway/` に置く）
 - ツールを足すときは `mcp.rs` の `tools` と `gateway/mod.rs` の `handle` の両方に書く。いまの案件に入っているもの以外には触れさせない
 - アプリは、設定の保存先（`APPDATA`）ごとに 1 つだけ動く（`instance.rs`）。中継コマンドからの起動はエクスプローラーに頼み、直接起動しない（Claude のデスクトップアプリの中では、AppData の写しを読んでしまうため）

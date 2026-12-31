@@ -4,7 +4,7 @@ use gpui::{ClipboardItem, Context};
 
 use super::run_in_background;
 use crate::claude::clients::{self, ClientStatus, Place};
-use crate::gateway;
+use crate::{gateway, log};
 
 pub struct ClaudeCodeState {
     /// 接続の待ち受け（Err は始められなかった理由）
@@ -18,7 +18,7 @@ pub struct ClaudeCodeState {
 impl ClaudeCodeState {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let mut state = Self {
-            listening: gateway::start(),
+            listening: gateway::start().inspect_err(|e| log::error(e)),
             note: None,
             clients: Vec::new(),
         };

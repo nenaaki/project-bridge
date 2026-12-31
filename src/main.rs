@@ -11,6 +11,7 @@ mod icon;
 mod issue_text;
 mod knowledge;
 mod local;
+mod log;
 mod state;
 mod store;
 mod tray;
@@ -40,8 +41,16 @@ fn main() {
             None
         }
     };
+    log::start(background);
 
     application().run(move |cx: &mut App| {
+        // トレイの「終了」のほか、Windows からのサインアウトでも呼ばれる
+        cx.on_app_quit(|_| {
+            log::end();
+            async {}
+        })
+        .detach();
+
         // 画面の状態はウィンドウとは別に持ち続ける（ウィンドウを閉じてもトレイに常駐し、
         // 開き直したときに同じ状態を出すため）。起動時の確認もここで始まる
         let view = cx.new(MainView::new);
@@ -70,7 +79,10 @@ fn main() {
                     while let Ok(command) = commands.recv().await {
                         cx.update(|cx| match command {
                             TrayCommand::ShowWindow => window.show(cx),
-                            TrayCommand::Quit => cx.quit(),
+                            TrayCommand::Quit => {
+                                log::write("トレイの「終了」が選ばれた");
+                                cx.quit()
+                            }
                         });
                     }
                 })
@@ -78,7 +90,7 @@ fn main() {
             }
             Err(e) => {
                 // トレイが使えないときは、GPUI の既定どおり最後のウィンドウを閉じたら終える
-                eprintln!("タスクトレイにアイコンを出せません: {e}");
+                log::error(&format!("タスクトレイにアイコンを出せません: {e}"));
             }
         }
 
@@ -151,7 +163,7 @@ impl MainWindow {
         cx.spawn(async move |_| {
             match task.await {
                 Ok(handle) => *window.handle.borrow_mut() = Some(handle),
-                Err(e) => eprintln!("ウィンドウを開けません: {e}"),
+                Err(e) => log::error(&format!("ウィンドウを開けません: {e}")),
             }
             window.opening.set(false);
         })
