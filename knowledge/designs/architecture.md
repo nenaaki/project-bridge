@@ -29,11 +29,11 @@ project-bridge.exe … タスクトレイに常駐するアプリ
 |---|---|
 | 2 つの実行ファイルの共通部分 | `ipc.rs`（パイプ）、`mcp.rs`（MCP のやり取りとツールの一覧） |
 | 中継コマンド | `bin/project-bridge-mcp.rs` |
-| ツールの実行 | `gateway.rs`（いまの案件を決める）、`backlog_issues.rs`、`knowledge.rs` |
+| ツールの実行 | `gateway.rs`（いまの案件を決める）、`backlog_issues.rs`、`github_issues.rs`、`knowledge.rs`、`github_rules.rs` |
 | 接続と認証 | `claude_auth.rs`、`github_auth.rs`、`backlog.rs`、`backlog_oauth.rs` |
-| 案件のデータ | `cases.rs`、`project_usage.rs`、`local_repos.rs`、`store.rs` |
+| 案件のデータ | `cases.rs`、`project_usage.rs`、`workflow.rs`、`local_repos.rs`、`store.rs` |
 | 画面 | `main.rs`、`case_view.rs`、`case_drag.rs`、`case_map.rs`、`text_input.rs`、`scroll.rs`、`tray.rs` |
-| 外部コマンドの呼び出し | `cli.rs` |
+| 外部コマンドの呼び出し | `cli.rs`、`github_api.rs`（GitHub への問い合わせ。読むだけ） |
 
 `case_map.rs` と `scroll.rs` は計算だけを持ち、画面がなくてもテストできる。
 

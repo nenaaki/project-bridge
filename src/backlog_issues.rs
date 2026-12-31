@@ -10,11 +10,11 @@ use crate::cases::ProjectRef;
 /// 「完了」の状態の ID（Backlog のどのプロジェクトでも同じ）
 const STATUS_CLOSED: u64 = 4;
 /// 課題の詳細の文字数の上限。Claude Code は 5 万文字を超える結果をファイルに逃がすので、それより小さくする
-const DESCRIPTION_LIMIT: usize = 12_000;
+pub const DESCRIPTION_LIMIT: usize = 12_000;
 /// コメント 1 件の文字数の上限
-const COMMENT_LIMIT: usize = 1_500;
+pub const COMMENT_LIMIT: usize = 1_500;
 /// 取るコメントの数
-const COMMENT_COUNT: usize = 20;
+pub const COMMENT_COUNT: usize = 20;
 
 /// 一覧の絞り込み
 #[derive(Debug, Default, Deserialize)]
@@ -29,7 +29,7 @@ pub struct ListOptions {
 
 #[derive(Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum StatusFilter {
+pub enum StatusFilter {
     /// 完了以外
     #[default]
     Open,
@@ -237,7 +237,7 @@ fn name(value: &Option<Named>) -> &str {
 }
 
 /// `2026-01-02T03:04:05Z` の日付の部分
-fn date(text: &str) -> &str {
+pub fn date(text: &str) -> &str {
     text.get(..10).unwrap_or(text)
 }
 
@@ -245,11 +245,11 @@ fn due(issue: &Issue) -> &str {
     issue.due_date.as_deref().map_or("なし", date)
 }
 
-/// 長い本文を切り、切ったことを書き添える
-fn shorten(text: &str, limit: usize) -> String {
+/// 長い本文を切り、切ったことと、続きを見られるところ（`service`）を書き添える
+pub fn shorten(text: &str, limit: usize, service: &str) -> String {
     match text.char_indices().nth(limit) {
         Some((end, _)) => format!(
-            "{}\n…（長いので {limit} 文字で切りました。続きは Backlog で見られます）",
+            "{}\n…（長いので {limit} 文字で切りました。続きは {service} で見られます）",
             &text[..end]
         ),
         None => text.to_string(),
@@ -321,7 +321,7 @@ fn format_detail(project: &ProjectRef, issue: &Issue, comments: &[Comment]) -> S
     text.push_str(&if description.is_empty() {
         "（なし）".to_string()
     } else {
-        shorten(description, DESCRIPTION_LIMIT)
+        shorten(description, DESCRIPTION_LIMIT, "Backlog")
     });
 
     text.push_str("\n\n## コメント（新しい順）");
@@ -339,7 +339,7 @@ fn format_detail(project: &ProjectRef, issue: &Issue, comments: &[Comment]) -> S
             "\n### {} {}\n{}",
             comment.created,
             name(&comment.created_user),
-            shorten(content, COMMENT_LIMIT)
+            shorten(content, COMMENT_LIMIT, "Backlog")
         );
     }
     if !any {
@@ -431,8 +431,8 @@ mod tests {
 
     #[test]
     fn shortens_by_characters() {
-        assert_eq!(shorten("あいう", 3), "あいう");
-        assert!(shorten("あいうえ", 3).starts_with("あいう\n…"));
+        assert_eq!(shorten("あいう", 3, "Backlog"), "あいう");
+        assert!(shorten("あいうえ", 3, "Backlog").starts_with("あいう\n…"));
     }
 
     #[test]

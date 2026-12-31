@@ -135,11 +135,12 @@ fn wsl_location(text: &str) -> Option<Location> {
     })
 }
 
-fn run(program: &str, args: &[&str]) -> Result<String, String> {
+pub fn run(program: &str, args: &[&str]) -> Result<String, String> {
     succeeded(output(program, args)?)
 }
 
-fn output(program: &str, args: &[&str]) -> Result<Output, String> {
+/// CLI を呼ぶ（wsl.exe のメッセージも UTF-8 で受け取る）
+pub fn output(program: &str, args: &[&str]) -> Result<Output, String> {
     let mut command = cli::command(program, args);
     // wsl.exe 自身のメッセージは、指定しないと UTF-16 で出る
     command.env("WSL_UTF8", "1");
@@ -246,7 +247,7 @@ pub fn wsl_stopped(location: &Location) -> bool {
 }
 
 /// ディストリビューションが動いているか（1 つも動いていないと wsl.exe は失敗を返す）
-fn wsl_running(distro: &str) -> bool {
+pub fn wsl_running(distro: &str) -> bool {
     run("wsl", &["--list", "--running", "--quiet"])
         .is_ok_and(|list| list.lines().any(|name| name.trim() == distro))
 }

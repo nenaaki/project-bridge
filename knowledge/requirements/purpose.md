@@ -20,7 +20,7 @@ AI（Claude Code）が、いま開いているフォルダの案件を取り違�
 | 置き場所 | 置くもの | AI にとっての意味 |
 |---|---|---|
 | リポジトリのナレッジ | 要件・仕様・設計・テスト。確定した知識 | 読んで案件を理解する |
-| Backlog | タスク、それに関する問答、自動で処理すべきこと | 何をするか、何が決まっていないかを知る |
+| タスク管理（Backlog か GitHub の Issue） | タスク、それに関する問答、自動で処理すべきこと | 何をするか、何が決まっていないかを知る |
 | 共有フォルダ | ナレッジのもとになる資料（原本） | 有益なものだけを人が選んでナレッジに取り込む |
 | ローカルリポジトリ | 作業中のコード | いまの作業の状態を知る |
 
@@ -43,4 +43,7 @@ Backlog は、PM とチームのメンバーをつなぐ場所でもある。
 | AI がプロジェクトの状態を判断する情報を渡したい | [`project_status`](../decisions/facts-only.md) |
 | Backlog・GitHub・ローカル・共有フォルダの関係を直感的にしたい | [案件](../decisions/case-as-unit.md)と[つながりの図](../decisions/links-and-layout.md) |
 | Backlog を用途で区別したい | [使い方の属性](../decisions/project-usage.md) |
+| タスク管理に Backlog か GitHub の Issue を選びたい | [タスク管理の列](../decisions/task-management.md) |
 | 作業報告が何に基づくかを決めたい | [作業報告のもと](../decisions/report-basis.md) |
+| ブランチ運用と PR のルールを見たい。書き換えは禁止 | [読むだけのルールの表示](../decisions/github-rules.md) |
+| ルールの範囲で PR とブランチの運用を選びたい | [運用の設定](../decisions/workflow.md) |

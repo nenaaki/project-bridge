@@ -25,6 +25,8 @@ pub struct Input<'a> {
     pub projects: &'a [f32],
     /// リポジトリごとの、この PC の作業場所の数と、箱の高さ
     pub repos: &'a [(usize, f32)],
+    /// 作業場所の箱の高さ（未設定と出す箱は `BOX_HEIGHT`）
+    pub folder_height: f32,
     pub shares: usize,
     /// （プロジェクト, リポジトリ）
     pub project_links: &'a [(usize, usize)],
@@ -64,9 +66,14 @@ pub fn layout(input: &Input) -> Map {
         repos[repo] = Position { x: column(1), y };
         let (count, height) = input.repos[repo];
         let next = y + height + BOX_GAP;
+        let folder_height = if count == 0 {
+            BOX_HEIGHT
+        } else {
+            input.folder_height
+        };
         for _ in 0..count.max(1) {
             folders[repo].push(Position { x: column(2), y });
-            y += ROW;
+            y += folder_height + BOX_GAP;
         }
         y = y.max(next);
     }
@@ -357,6 +364,7 @@ mod tests {
         layout(&Input {
             width: 900.,
             repos: &repos,
+            folder_height: BOX_HEIGHT,
             projects: &vec![BOX_HEIGHT; projects],
             shares,
             project_links,
@@ -382,6 +390,7 @@ mod tests {
             width: 900.,
             projects: &[150., BOX_HEIGHT],
             repos: &[],
+            folder_height: BOX_HEIGHT,
             shares: 0,
             project_links: &[],
             share_links: &[],
@@ -407,6 +416,7 @@ mod tests {
             width: 900.,
             projects: &[],
             repos: &[(1, 150.), (2, 150.), (0, BOX_HEIGHT)],
+            folder_height: 100.,
             shares: 0,
             project_links: &[],
             share_links: &[],
@@ -414,7 +424,7 @@ mod tests {
         let first = 150. + BOX_GAP;
         assert_eq!(map.repos[1].y, first);
         // 作業場所のほうが場所を取るときは、そちらに合わせる
-        assert_eq!(map.repos[2].y, first + ROW * 2.);
+        assert_eq!(map.repos[2].y, first + (100. + BOX_GAP) * 2.);
     }
 
     #[test]

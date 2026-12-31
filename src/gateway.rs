@@ -11,6 +11,8 @@ use serde::Deserialize;
 
 use crate::backlog_issues;
 use crate::cases::{self, Case, Cases, ProjectRef, RepoRef, ReportBasis};
+use crate::github_issues;
+use crate::github_rules;
 use crate::knowledge;
 use crate::local_repos::{self, LocalRepos, Location};
 
@@ -34,14 +36,19 @@ fn relay_path() -> Result<PathBuf, String> {
     }
 }
 
+/// Claude Code に登録する中継コマンドの場所。`wsl` が true なら、WSL の中から見た場所
+pub fn relay_for(wsl: bool) -> Result<String, String> {
+    let relay = relay_path()?.to_string_lossy().into_owned();
+    if wsl {
+        wsl_path(&relay).ok_or_else(|| "WSL から見える場所にアプリがありません".into())
+    } else {
+        Ok(relay)
+    }
+}
+
 /// Claude Code に登録するコマンド。`wsl` が true なら、WSL の中の Claude Code 用
 pub fn register_command(wsl: bool) -> Result<String, String> {
-    let relay = relay_path()?.to_string_lossy().into_owned();
-    let path = if wsl {
-        wsl_path(&relay).ok_or("WSL から見える場所にアプリがありません")?
-    } else {
-        relay
-    };
+    let path = relay_for(wsl)?;
     Ok(format!(
         "claude mcp add --scope user project-bridge -- '{}'",
         // PowerShell と sh で、' の中の ' の書き方が違う
@@ -74,6 +81,15 @@ fn handle(request: Request) -> Response {
             let IssueArguments { key } = arguments(request.arguments)?;
             current.issue(&key)
         }
+        "github_issues" => {
+            let options = arguments(request.arguments)?;
+            current.for_each_issue_repo(|repo| github_issues::list(&repo.full_name, &options))
+        }
+        "github_issue" => {
+            let GithubIssueArguments { number, repo } = arguments(request.arguments)?;
+            let repo = current.issue_repo(repo.as_deref())?;
+            github_issues::detail(&repo.full_name, number)
+        }
         tool => Err(format!("{tool} というツールはありません")),
     }
 }
@@ -82,6 +98,14 @@ fn handle(request: Request) -> Response {
 #[serde(deny_unknown_fields)]
 struct IssueArguments {
     key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GithubIssueArguments {
+    number: u64,
+    /// `owner/name`。タスク管理に使うリポジトリが 1 つなら省ける
+    repo: Option<String>,
 }
 
 fn arguments<T: for<'a> Deserialize<'a>>(value: serde_json::Value) -> Result<T, String> {
@@ -120,18 +144,26 @@ impl CurrentProject {
 
     fn describe(&self) -> String {
         let mut text = format!(
-            "案件: {}\nフォルダ: {}\nGitHub: {}\n  作業報告のもとにするもの: {}",
+            "案件: {}\nフォルダ: {}\nGitHub: {}\n  作業報告のもとにするもの: {}\n  運用: {}",
             self.case.name,
             self.location.label(),
             self.repo.full_name,
-            self.report_basis(&self.repo)
+            self.report_basis(&self.repo),
+            self.case.workflow(self.repo.id).describe()
         );
-        if self.case.projects.is_empty() {
-            text.push_str("\nBacklog: 未設定");
+        let issue_repos = self.case.issue_repos();
+        if self.case.projects.is_empty() && issue_repos.is_empty() {
+            text.push_str("\nタスク管理: 未設定");
+        }
+        for repo in issue_repos {
+            text.push_str(&format!(
+                "\nタスク管理: GitHub の Issue（{}）",
+                repo.full_name
+            ));
         }
         for p in &self.case.projects {
             text.push_str(&format!(
-                "\nBacklog: {} {}（{}、対応するリポジトリ: {}）\n  {}",
+                "\nタスク管理: Backlog の {} {}（{}、対応するリポジトリ: {}）\n  {}",
                 p.key,
                 p.name,
                 p.space,
@@ -147,9 +179,10 @@ impl CurrentProject {
                 places.join("、")
             };
             text.push_str(&format!(
-                "\n同じ案件のリポジトリ: {}（{places}）\n  作業報告のもとにするもの: {}",
+                "\n同じ案件のリポジトリ: {}（{places}）\n  作業報告のもとにするもの: {}\n  運用: {}",
                 repo.full_name,
-                self.report_basis(repo)
+                self.report_basis(repo),
+                self.case.workflow(repo.id).describe()
             ));
         }
         for share in &self.case.shares {
@@ -169,8 +202,9 @@ impl CurrentProject {
     /// 状態を判断するための事実を集める。評価はしない。
     /// 一部が取れなくても、ほかは返す
     fn status(&self) -> String {
-        let (code, knowledge, others, backlog) = std::thread::scope(|scope| {
+        let (code, rules, knowledge, others, issues, backlog) = std::thread::scope(|scope| {
             let code = scope.spawn(|| self.code_status());
+            let rules = scope.spawn(|| self.github_rules());
             let knowledge = scope.spawn(|| knowledge::describe(&self.location));
             let others: Vec<_> = self
                 .others
@@ -180,16 +214,42 @@ impl CurrentProject {
                     Some((repo, scope.spawn(|| other_knowledge(location))))
                 })
                 .collect();
-            let backlog = self.for_each_project(backlog_issues::summary);
+            let issues: Vec<_> = self
+                .case
+                .issue_repos()
+                .into_iter()
+                .map(|repo| {
+                    let read = || github_issues::facts(&repo.full_name).map(|i| i.describe());
+                    (repo, scope.spawn(read))
+                })
+                .collect();
+            // Issue だけで管理している案件では、Backlog を探さない
+            let backlog = (!self.case.projects.is_empty() || issues.is_empty())
+                .then(|| self.for_each_project(backlog_issues::summary));
+            let issues: Vec<_> = issues
+                .into_iter()
+                .map(|(repo, thread)| (repo, thread.join()))
+                .collect();
             let others: Vec<_> = others
                 .into_iter()
                 .map(|(repo, thread)| (repo, thread.join()))
                 .collect();
-            (code.join(), knowledge.join(), others, backlog)
+            (
+                code.join(),
+                rules.join(),
+                knowledge.join(),
+                others,
+                issues,
+                backlog,
+            )
         });
         let panicked = |_| Err("内部のエラー".to_string());
         let mut sections = vec![
             ("コード".to_string(), code.unwrap_or_else(panicked)),
+            (
+                "GitHub のブランチと PR のルール".to_string(),
+                rules.unwrap_or_else(panicked),
+            ),
             ("ナレッジ".to_string(), knowledge.unwrap_or_else(panicked)),
         ];
         for (repo, result) in others {
@@ -198,7 +258,13 @@ impl CurrentProject {
                 result.unwrap_or_else(panicked),
             ));
         }
-        sections.push(("Backlog".to_string(), backlog));
+        for (repo, result) in issues {
+            sections.push((
+                format!("GitHub の Issue（{}）", repo.full_name),
+                result.unwrap_or_else(panicked),
+            ));
+        }
+        sections.extend(backlog.map(|result| ("Backlog".to_string(), result)));
 
         let mut text = self.describe();
         for (title, result) in sections {
@@ -206,6 +272,17 @@ impl CurrentProject {
             text.push_str(&format!("\n\n## {title}\n{body}"));
         }
         text
+    }
+
+    /// GitHub のルールと、それに合わせた運用
+    fn github_rules(&self) -> Response {
+        let workflow = self.case.workflow(self.repo.id);
+        let rules = github_rules::read(&self.repo.full_name, workflow.target.as_deref())?;
+        let plan = workflow.plan(&rules).map_or_else(
+            || "まだブランチがないので決まらない".to_string(),
+            |plan| plan.describe(),
+        );
+        Ok(format!("運用: {plan}\n{}", rules.describe()))
     }
 
     fn code_status(&self) -> Response {
@@ -228,7 +305,63 @@ impl CurrentProject {
         })
     }
 
+    /// タスク管理に使う Issue のあるリポジトリ
+    fn require_issue_repos(&self) -> Result<Vec<&RepoRef>, String> {
+        let repos = self.case.issue_repos();
+        if !repos.is_empty() {
+            return Ok(repos);
+        }
+        Err(if self.case.projects.is_empty() {
+            format!(
+                "案件「{}」のタスク管理が未設定です。利用者に、project-bridge の画面で追加するよう伝えてください",
+                self.case.name
+            )
+        } else {
+            format!(
+                "案件「{}」のタスク管理に GitHub の Issue は入っていません（Backlog を使っています）。backlog_issues で読んでください",
+                self.case.name
+            )
+        })
+    }
+
+    fn for_each_issue_repo(&self, work: impl Fn(&RepoRef) -> Response) -> Response {
+        let repos = self.require_issue_repos()?;
+        join_results(
+            repos
+                .into_iter()
+                .map(|repo| (repo.full_name.as_str(), work(repo)))
+                .collect(),
+        )
+    }
+
+    /// Issue を読むリポジトリを 1 つに決める。番号はリポジトリごとなので、複数あれば指定が要る
+    fn issue_repo(&self, name: Option<&str>) -> Result<&RepoRef, String> {
+        let repos = self.require_issue_repos()?;
+        match name {
+            None if repos.len() == 1 => Ok(repos[0]),
+            None => Err(format!("repo を指定してください（{}）", names(&repos))),
+            Some(name) => repos
+                .iter()
+                .find(|r| r.full_name.eq_ignore_ascii_case(name.trim()))
+                .copied()
+                .ok_or_else(|| {
+                    format!(
+                        "{name} の Issue は、この案件のタスク管理に入っていません（入っているもの: {}）",
+                        names(&repos)
+                    )
+                }),
+        }
+    }
+
     fn require_projects(&self) -> Result<&[ProjectRef], String> {
+        let issue_repos = self.case.issue_repos();
+        if self.case.projects.is_empty() && !issue_repos.is_empty() {
+            return Err(format!(
+                "案件「{}」のタスク管理は GitHub の Issue（{}）で、Backlog は使っていません。github_issues で読んでください",
+                self.case.name,
+                names(&issue_repos)
+            ));
+        }
         if self.case.projects.is_empty() {
             return Err(format!(
                 "案件「{}」に Backlog のプロジェクトが入っていません。利用者に、project-bridge の画面で追加するよう伝えてください",
@@ -379,6 +512,7 @@ mod tests {
     use super::*;
     use crate::cases::{Link, ProjectLink};
     use crate::project_usage::{Audience, Purpose, Usage};
+    use crate::workflow::{Integration, Workflow};
 
     fn repo(id: u64, full_name: &str) -> RepoRef {
         RepoRef {
@@ -459,6 +593,15 @@ mod tests {
         );
         cases.add_repo(id, repo(2, "example/docs"));
         cases.set_report(id, 2, Some(ReportBasis::GithubIssues));
+        cases.set_workflow(
+            id,
+            2,
+            Workflow {
+                integration: Some(Integration::Direct),
+                target: Some("develop".into()),
+                method: None,
+            },
+        );
         let text = CurrentProject {
             location: folder(r"C:\app"),
             repo: repo(1, "example/app"),
@@ -473,12 +616,16 @@ mod tests {
             text,
             "案件: 販売システム\nフォルダ: C:\\app\nGitHub: example/app\n\
 \x20 作業報告のもとにするもの: Backlog の SHOP SHOP（example.backlog.jp）\n\
-Backlog: SHOP SHOP（example.backlog.jp、対応するリポジトリ: example/app）\n\
+\x20 運用: PR を使う（既定） ／ マージ先: 既定のブランチ（既定） ／ マージの方法: 使えるもののうちマージコミットを優先（既定）\n\
+タスク管理: GitHub の Issue（example/docs）\n\
+タスク管理: Backlog の SHOP SHOP（example.backlog.jp、対応するリポジトリ: example/app）\n\
 \x20 用途: お客様連絡 ／ 閲覧範囲: 顧客 ／ AI の書き込み: 不可\n\
 同じ案件のリポジトリ: example/docs（C:\\docs）\n\
 \x20 作業報告のもとにするもの: GitHub の Issue（example/docs）\n\
+\x20 運用: マージ先に直接コミット ／ マージ先: develop\n\
 同じ案件のリポジトリ: example/infra（この PC のフォルダは未設定）\n\
 \x20 作業報告のもとにするもの: 未設定\n\
+\x20 運用: PR を使う（既定） ／ マージ先: 既定のブランチ（既定） ／ マージの方法: 使えるもののうちマージコミットを優先（既定）\n\
 共有フォルダ（原本の置き場所）: C:\\ない\\共有（この PC に見つからない、取り込むリポジトリ: 指定なし）"
         );
     }

@@ -1,7 +1,7 @@
 //! 案件の画面。上で案件を選び、Backlog・GitHub・この PC のつながりを図で示す。
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
@@ -16,15 +16,19 @@ use crate::backlog::{self, Project};
 use crate::case_drag::{DragLabel, Dragged, Item};
 use crate::case_map::{self, BOX_HEIGHT, COLUMN_GAP, Curve, Motion, Position};
 use crate::cases::{self, Case, Cases, Link, ProjectRef, RepoRef, ReportBasis};
+use crate::claude_clients::Place;
 use crate::github_auth::Repo;
+use crate::github_issues::IssueFacts;
+use crate::github_rules::RepoRules;
 use crate::knowledge::Sources;
 use crate::local_repos::{LocalStatus, Location};
 use crate::project_usage::{Audience, Purpose, Usage};
 use crate::text_input::InputEvent;
+use crate::workflow::{Choice, Plan, Workflow};
 use crate::{
     COLOR_BUTTON, COLOR_FOCUS, COLOR_INPUT, COLOR_LINK, COLOR_MUTED, COLOR_NG, COLOR_OK,
-    COLOR_PANEL, COLOR_TEXT, LocalInfo, MainView, ProjectList, RepoList, badge, button,
-    button_with_window,
+    COLOR_PANEL, COLOR_TEXT, GithubState, LocalInfo, MainView, ProjectList, RepoList, badge,
+    button, button_with_window, client_color,
 };
 
 /// 箱の枠の色（どの列のものかを示す）
@@ -55,7 +59,10 @@ const MAP_MARGIN: f32 = 80.;
 /// 案件に足すものを選んでいるか
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Picking {
+    /// タスク管理に入れる Backlog のプロジェクト
     Project,
+    /// タスク管理に入れる GitHub の Issue
+    Issues,
     Repo,
 }
 
@@ -74,6 +81,8 @@ pub struct CaseScreen {
     pub usage_form: Option<UsageForm>,
     /// 作業報告のもとにするものを選んでいるリポジトリ
     pub reporting: Option<u64>,
+    /// ブランチと PR のルールの詳細を開いているリポジトリ
+    open_rules: HashSet<u64>,
     /// 名前を変えている
     pub renaming: bool,
     /// 削除してよいかを確かめている
@@ -145,6 +154,7 @@ impl MainView {
         }
         edit(&mut self.cases);
         self.screen.note = cases::save(&self.cases).err();
+        self.load_github(cx);
         cx.notify();
     }
 
@@ -163,6 +173,7 @@ impl MainView {
     fn select_case(&mut self, id: u64, cx: &mut Context<Self>) {
         self.close_forms();
         self.screen.selected = Some(id);
+        self.load_github(cx);
         cx.notify();
     }
 
@@ -272,6 +283,21 @@ impl MainView {
         }
     }
 
+    /// リポジトリの運用を変える（変わるのはこのアプリの設定だけ）
+    fn change_workflow(
+        &mut self,
+        repo_id: u64,
+        change: impl FnOnce(&mut Workflow),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(case) = self.current_case() else {
+            return;
+        };
+        let (id, mut workflow) = (case.id, case.workflow(repo_id));
+        change(&mut workflow);
+        self.edit_cases(|cases| cases.set_workflow(id, repo_id, workflow), cx);
+    }
+
     fn delete_case(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.current_case().map(|c| c.id) else {
             return;
@@ -325,6 +351,13 @@ impl MainView {
         if let Some(id) = self.current_case().map(|c| c.id) {
             self.screen.picking = None;
             self.edit_cases(|cases| cases.add_project(id, project), cx);
+        }
+    }
+
+    fn choose_issues(&mut self, repo_id: u64, cx: &mut Context<Self>) {
+        if let Some(id) = self.current_case().map(|c| c.id) {
+            self.screen.picking = None;
+            self.edit_cases(|cases| cases.add_issues(id, repo_id), cx);
         }
     }
 
@@ -404,10 +437,38 @@ impl MainView {
             .iter()
             .flat_map(|r| self.locals.locations_of(r.id).cloned())
             .collect();
+        let repos: Vec<u64> = case.repos.iter().map(|r| r.id).collect();
+        if self.github_ready() {
+            // 読んでいる途中のものは、そのまま待つ
+            self.rules
+                .retain(|id, rules| rules.is_none() || !repos.contains(id));
+            self.issues
+                .retain(|id, facts| facts.is_none() || !repos.contains(id));
+            self.load_github(cx);
+        }
+        let mut places: Vec<Place> = Vec::new();
         for location in locations {
+            let place = Place::of(&location);
+            if !places.contains(&place) {
+                places.push(place);
+            }
             self.check_local(location, true, cx);
         }
+        for place in places {
+            self.recheck_client(place, cx);
+        }
         self.check_shares(cx);
+    }
+
+    /// 作業場所の箱に出す、その場所の Claude Code から project-bridge を使えるか
+    fn client_badge(&self, place: &Place) -> (SharedString, u32) {
+        let status = self.clients.iter().find(|(p, _)| p == place);
+        let (text, color) = match status.and_then(|(_, status)| status.as_ref()) {
+            Some(status) => (status.short(), client_color(status)),
+            None => ("確認中", COLOR_MUTED),
+        };
+        let label = format!("project-bridge: {text}（{}）", place.name());
+        (label.into(), color)
     }
 
     /// 案件の画面
@@ -448,7 +509,9 @@ impl MainView {
         {
             panel = panel.child(report_form(case, repo, cx));
         }
-        panel = panel.child(self.case_map(case, window, cx));
+        panel = panel
+            .child(self.case_map(case, window, cx))
+            .children(self.rules_list(case, cx));
         screen = screen.child(panel);
         screen
     }
@@ -560,14 +623,21 @@ impl MainView {
         let detached = !known.is_empty() && known.iter().all(|s| *s == Sources::Detached);
         let shares: &[String] = if detached { &[] } else { &case.shares };
         let repo_index = |id: u64| case.repos.iter().position(|r| r.id == id);
-        let project_links: Vec<(usize, usize)> = case
-            .project_links
-            .iter()
-            .filter_map(|link| {
-                let project = case.projects.iter().position(|p| link.is_of(p))?;
-                Some((project, repo_index(link.repo_id)?))
-            })
-            .collect();
+        let issue_repos = case.issue_repos();
+        let project_links: Vec<(usize, usize)> =
+            case.project_links
+                .iter()
+                .filter_map(|link| {
+                    let project = case.projects.iter().position(|p| link.is_of(p))?;
+                    Some((project, repo_index(link.repo_id)?))
+                })
+                // Issue の箱は、プロジェクトの箱の後ろに並べ、そのリポジトリにつなぐ
+                .chain(
+                    issue_repos.iter().enumerate().filter_map(|(i, repo)| {
+                        Some((case.projects.len() + i, repo_index(repo.id)?))
+                    }),
+                )
+                .collect();
         let share_links: Vec<(usize, usize)> = case
             .share_links
             .iter()
@@ -578,10 +648,16 @@ impl MainView {
             .collect();
         let width = (f32::from(window.viewport_size().width) - MAP_MARGIN).max(MIN_MAP_WIDTH);
         let column_width = case_map::column_width(width);
-        let project_heights: Vec<f32> = case
+        let task_heights: Vec<f32> = case
             .projects
             .iter()
-            .map(|p| box_height(&usage_badges(&p.usage), column_width))
+            .map(|p| usage_badges(&p.usage))
+            .chain(
+                issue_repos
+                    .iter()
+                    .map(|r| issue_badges(self.issue_facts(r))),
+            )
+            .map(|badges| box_height(&badges, column_width))
             .collect();
         let repo_sizes: Vec<(usize, f32)> = repos
             .iter()
@@ -592,8 +668,10 @@ impl MainView {
             .collect();
         let mut map = case_map::layout(&case_map::Input {
             width,
-            projects: &project_heights,
+            projects: &task_heights,
             repos: &repo_sizes,
+            // どの作業場所にも、使えるかのバッジが 1 つ付く
+            folder_height: BOX_HEIGHT + BADGE_ROW,
             shares: shares.len(),
             project_links: &project_links,
             share_links: &share_links,
@@ -618,8 +696,8 @@ impl MainView {
             .flex()
             .gap(px(COLUMN_GAP))
             .child(column(
-                "Backlog",
-                "課題と問答",
+                "タスク管理",
+                "Backlog か GitHub の Issue",
                 link("map-add-project", "＋ 追加", cx, |v, window, cx| {
                     v.start_picking(Picking::Project, window, cx)
                 }),
@@ -647,12 +725,12 @@ impl MainView {
             .h(px(map.height));
         let place = |position: &Position, card: Card| map_box(position, map.column_width, card);
 
-        if case.projects.is_empty() {
+        if task_heights.is_empty() {
             canvas = canvas.child(place(
                 &map.projects[0],
                 Card::missing(
-                    "課題が未設定",
-                    "Backlog のプロジェクトを選んでください",
+                    "タスク管理が未設定",
+                    "Backlog か GitHub の Issue を選んでください",
                     link("map-first-project", "選ぶ", cx, |v, window, cx| {
                         v.start_picking(Picking::Project, window, cx)
                     }),
@@ -662,8 +740,15 @@ impl MainView {
         for (i, (project, position)) in case.projects.iter().zip(&map.projects).enumerate() {
             let item = Item::Project(project.clone());
             let card =
-                place(position, project_card(i, case.id, project, cx)).h(px(project_heights[i]));
+                place(position, project_card(i, case.id, project, cx)).h(px(task_heights[i]));
             canvas = canvas.child(self.item_box(("map-project", i), card, item, cx));
+        }
+
+        let issue_boxes = map.projects.iter().skip(case.projects.len());
+        for (i, (repo, position)) in issue_repos.iter().zip(issue_boxes).enumerate() {
+            let card = issue_card(i, case.id, repo, self.issues.get(&repo.id), cx);
+            let height = task_heights[case.projects.len() + i];
+            canvas = canvas.child(place(position, card).h(px(height)));
         }
 
         if repos.is_empty() {
@@ -699,10 +784,14 @@ impl MainView {
             }
             for (k, (location, position)) in repo.locations.iter().zip(folders).enumerate() {
                 let info = self.local_info.get(location);
-                canvas = canvas.child(place(
-                    position,
-                    folder_card(&format!("{i}-{k}"), location, info, cx),
-                ));
+                let client = self.client_badge(&Place::of(location));
+                canvas = canvas.child(
+                    place(
+                        position,
+                        folder_card(&format!("{i}-{k}"), location, info, client, cx),
+                    )
+                    .h(px(BOX_HEIGHT + BADGE_ROW)),
+                );
             }
         }
 
@@ -782,11 +871,17 @@ impl MainView {
         window: &Window,
     ) {
         let mut boxes: Vec<(String, &mut Position)> = Vec::new();
-        for (project, position) in case.projects.iter().zip(&mut map.projects) {
+        // 何も入っていない列にも、「未設定」の箱が 1 つある
+        let count = case.projects.len().min(map.projects.len());
+        let (project_boxes, issue_boxes) = map.projects.split_at_mut(count);
+        for (project, position) in case.projects.iter().zip(project_boxes) {
             boxes.push((
                 format!("project {} {}", project.space, project.id),
                 position,
             ));
+        }
+        for (repo, position) in case.issue_repos().into_iter().zip(issue_boxes) {
+            boxes.push((format!("issues {}", repo.id), position));
         }
         for ((repo, position), folders) in repos.iter().zip(&mut map.repos).zip(&mut map.folders) {
             boxes.push((format!("repo {}", repo.repo.id), position));
@@ -1061,6 +1156,112 @@ impl MainView {
         }
     }
 
+    /// リポジトリごとの、ブランチと PR のルール。ふだんは 1 行にたたみ、押すと詳細を出す
+    fn rules_list(&self, case: &Case, cx: &mut Context<Self>) -> Option<Div> {
+        if case.repos.is_empty() {
+            return None;
+        }
+        let mut list = div().flex().flex_col().gap_1().child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child("ブランチと PR の運用")
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(COLOR_MUTED))
+                        .child("GitHub のルールが許す範囲で選べます。GitHub の設定は変えません"),
+                ),
+        );
+        for repo in &case.repos {
+            let id = repo.id;
+            let open = self.screen.open_rules.contains(&id);
+            let rules = self.rules.get(&id);
+            let plan = match rules {
+                Some(Some(Ok(rules))) => case.workflow(id).plan(rules),
+                _ => None,
+            };
+            let (summary, color) = match rules {
+                Some(Some(Ok(rules))) => match &plan {
+                    Some(plan) if plan.problems.is_empty() => (
+                        format!("運用: {} ・ {}", plan.summary(), rules.summary()),
+                        COLOR_TEXT,
+                    ),
+                    Some(plan) => (
+                        format!(
+                            "運用がルールに合いません: {} ・ {}",
+                            plan.summary(),
+                            rules.summary()
+                        ),
+                        COLOR_LINK,
+                    ),
+                    None => (rules.summary(), COLOR_TEXT),
+                },
+                Some(Some(Err(e))) => (format!("取れませんでした: {e}"), COLOR_NG),
+                Some(None) => ("確認しています…".into(), COLOR_MUTED),
+                None if matches!(self.github, GithubState::Checking) => {
+                    ("確認しています…".into(), COLOR_MUTED)
+                }
+                None => ("GitHub にログインすると読めます".into(), COLOR_MUTED),
+            };
+            let header = div()
+                .id(("rules", id))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .text_sm()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(COLOR_OVER)))
+                .child(
+                    div()
+                        .w(px(14.))
+                        .flex_shrink_0()
+                        .text_color(rgb(COLOR_FOCUS))
+                        .child(if open { "▼" } else { "▶" }),
+                )
+                .child(
+                    div()
+                        .w(px(200.))
+                        .flex_shrink_0()
+                        .truncate()
+                        .child(SharedString::from(repo.full_name.clone())),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(rgb(color))
+                        .child(SharedString::from(summary)),
+                )
+                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                    let open = &mut view.screen.open_rules;
+                    if !open.remove(&id) {
+                        open.insert(id);
+                    }
+                    cx.notify();
+                }));
+            let form = plan
+                .filter(|_| open)
+                .map(|plan| workflow_form(id, &plan, cx));
+            let details = open.then(|| rules_details(rules.and_then(Option::as_ref)));
+            list = list.child(
+                div()
+                    .rounded_md()
+                    .overflow_hidden()
+                    .bg(rgb(COLOR_INPUT))
+                    .child(header)
+                    .children(form)
+                    .children(details),
+            );
+        }
+        Some(list)
+    }
+
     /// Backlog のプロジェクトの使い方を変える欄
     fn usage_form(&self, form: &UsageForm, cx: &mut Context<Self>) -> Div {
         let row = |label: &'static str| {
@@ -1135,29 +1336,53 @@ impl MainView {
     }
 
     /// 案件に足すものを選ぶ欄
+    /// 読めた Issue の事実（確認中か、読めなければ None）
+    fn issue_facts(&self, repo: &RepoRef) -> Option<&IssueFacts> {
+        self.issues.get(&repo.id)?.as_ref()?.as_ref().ok()
+    }
+
     fn picker(&self, picking: Picking, case: &Case, cx: &mut Context<Self>) -> Div {
         let title = match picking {
             Picking::Project => {
                 "追加する Backlog のプロジェクトを、押すか、下の図へドラッグしてください"
             }
+            Picking::Issues => "Issue でタスクを管理する、案件のリポジトリを押してください",
             Picking::Repo => "追加する GitHub のリポジトリを、押すか、下の図へドラッグしてください",
         };
+        // タスク管理に入れるものの種類
+        let kinds = (picking != Picking::Repo).then(|| {
+            let kinds = [
+                ("Backlog のプロジェクト", Picking::Project),
+                ("GitHub の Issue", Picking::Issues),
+            ];
+            let mut chips = div().flex().gap_2();
+            for (i, (label, kind)) in kinds.into_iter().enumerate() {
+                chips = chips.child(chip(("picker-kind", i), label, picking == kind).on_click(
+                    cx.listener(move |view, _: &ClickEvent, window, cx| {
+                        view.start_picking(kind, window, cx)
+                    }),
+                ));
+            }
+            chips
+        });
         let picker = form_box()
+            .children(kinds)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .child(div().flex_1().child(title))
-                    .child(button(
-                        "picker-reload",
-                        "一覧を更新",
-                        cx,
-                        move |v, cx| match picking {
-                            Picking::Project => v.load_projects(cx),
-                            Picking::Repo => v.load_repos(cx),
-                        },
-                    ))
+                    .children((picking != Picking::Issues).then(|| {
+                        button("picker-reload", "一覧を更新", cx, move |v, cx| {
+                            match picking {
+                                Picking::Project => v.load_projects(cx),
+                                // 案件のリポジトリを並べるだけなので、取り直すものはない
+                                Picking::Issues => {}
+                                Picking::Repo => v.load_repos(cx),
+                            }
+                        })
+                    }))
                     .child(button("picker-cancel", "やめる", cx, |v, cx| {
                         v.screen.picking = None;
                         cx.notify();
@@ -1174,6 +1399,7 @@ impl MainView {
             .collect();
         let rows = match picking {
             Picking::Project => self.project_rows(case, &words, cx),
+            Picking::Issues => Self::issue_rows(case, &words, cx),
             Picking::Repo => self.repo_rows(case, &words, cx),
         };
         match rows {
@@ -1261,6 +1487,39 @@ impl MainView {
         }
         if rows.is_empty() {
             return Err(("合うプロジェクトがありません".into(), COLOR_MUTED));
+        }
+        Ok(rows)
+    }
+
+    /// Issue をタスク管理に使えるリポジトリ（案件に入っているもの）
+    fn issue_rows(
+        case: &Case,
+        words: &[String],
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<Stateful<Div>>, (String, u32)> {
+        if case.repos.is_empty() {
+            return Err((
+                "先に、GitHub の列でリポジトリを追加してください".into(),
+                COLOR_LINK,
+            ));
+        }
+        let mut rows = Vec::new();
+        for repo in &case.repos {
+            if !matches(words, &[&repo.full_name]) {
+                continue;
+            }
+            let (id, added) = (repo.id, case.issues.contains(&repo.id));
+            rows.push(
+                picker_row(rows.len())
+                    .child(row_text(repo.full_name.clone(), None))
+                    .children(added.then(|| row_note("追加済み".into())))
+                    .on_click(
+                        cx.listener(move |view, _: &ClickEvent, _, cx| view.choose_issues(id, cx)),
+                    ),
+            );
+        }
+        if rows.is_empty() {
+            return Err(("合うリポジトリがありません".into(), COLOR_MUTED));
         }
         Ok(rows)
     }
@@ -1419,6 +1678,50 @@ fn box_height(badges: &[(SharedString, u32)], width: f32) -> f32 {
     BOX_HEIGHT + rows as f32 * BADGE_ROW
 }
 
+/// Issue の箱のバッジ。誰でも読めることは、書く前に気づけるように出す
+fn issue_badges(facts: Option<&IssueFacts>) -> Vec<(SharedString, u32)> {
+    let public = facts.is_some_and(|facts| facts.public);
+    public
+        .then(|| ("公開: 誰でも読める".into(), COLOR_LINK))
+        .into_iter()
+        .collect()
+}
+
+fn issue_card(
+    index: usize,
+    case_id: u64,
+    repo: &RepoRef,
+    facts: Option<&Option<Result<IssueFacts, String>>>,
+    cx: &mut Context<MainView>,
+) -> Card {
+    let (text, detail_color) = match facts {
+        Some(Some(Ok(IssueFacts { open: Some(n), .. }))) => (format!("未完了 {n} 件"), COLOR_MUTED),
+        Some(Some(Ok(_))) => ("無効になっています".into(), COLOR_LINK),
+        Some(Some(Err(e))) => (format!("取れませんでした: {e}"), COLOR_NG),
+        Some(None) => ("確認しています…".into(), COLOR_MUTED),
+        None => ("件数は未確認".into(), COLOR_MUTED),
+    };
+    let known = facts.and_then(Option::as_ref);
+    let url = format!("https://github.com/{}/issues", repo.full_name);
+    let repo_id = repo.id;
+    Card {
+        title: repo.full_name.clone(),
+        is_path: false,
+        detail: format!("GitHub の Issue ・ {text}"),
+        detail_color,
+        badges: issue_badges(known.and_then(|facts| facts.as_ref().ok())),
+        border: COLOR_GITHUB,
+        links: vec![
+            link(("issues-open", index), "開く", cx, move |_, _, cx| {
+                cx.open_url(&url)
+            }),
+            link(("issues-remove", index), "外す", cx, move |v, _, cx| {
+                v.edit_cases(|cases| cases.remove_issues(case_id, repo_id), cx)
+            }),
+        ],
+    }
+}
+
 fn project_card(
     index: usize,
     case_id: u64,
@@ -1430,7 +1733,7 @@ fn project_card(
     Card {
         title: format!("{} {}", project.key, project.name),
         is_path: false,
-        detail: project.space.clone(),
+        detail: format!("Backlog ・ {}", project.space),
         detail_color: COLOR_MUTED,
         badges: usage_badges(&project.usage),
         border: COLOR_BACKLOG,
@@ -1498,6 +1801,7 @@ fn folder_card(
     id: &str,
     location: &Location,
     info: Option<&LocalInfo>,
+    client: (SharedString, u32),
     cx: &mut Context<MainView>,
 ) -> Card {
     let (detail, detail_color) = match info.map(|info| &info.status) {
@@ -1526,13 +1830,14 @@ fn folder_card(
         detail,
         detail_color,
         border: COLOR_PC,
-        badges: Vec::new(),
+        badges: vec![client],
         links: vec![
             link(link_id("open"), "開く", cx, move |_, _, cx| {
                 cx.open_with_system(&open.windows_path())
             }),
             link(link_id("recheck"), "再確認", cx, move |v, _, cx| {
-                v.check_local(recheck.clone(), true, cx)
+                v.check_local(recheck.clone(), true, cx);
+                v.recheck_client(Place::of(&recheck), cx);
             }),
             link(link_id("remove"), "外す", cx, move |v, _, cx| {
                 v.remove_local(&remove, cx)
@@ -1646,6 +1951,17 @@ fn map_lines(
             });
         }
     }
+    // Issue ↔ コード（同じリポジトリのものなので、つなぎ替えられない）
+    let issue_boxes = map.projects.iter().skip(case.projects.len());
+    for (repo, position) in case.issue_repos().into_iter().zip(issue_boxes) {
+        if let Some(target) = repo_at(repo.id) {
+            lines.push(MapLine {
+                curve: between(*position, target, center),
+                dashed: false,
+                link: None,
+            });
+        }
+    }
     for link in &case.project_links {
         let project = case.projects.iter().position(|p| link.is_of(p));
         if let (Some(project), Some(repo)) = (project, repo_at(link.repo_id)) {
@@ -1719,7 +2035,7 @@ fn takes_folders(card: Div, repo: RepoRef, cx: &mut Context<MainView>) -> Div {
 }
 
 /// 文字だけの小さなボタン
-fn link(
+pub fn link(
     id: impl Into<ElementId>,
     label: &'static str,
     cx: &mut Context<MainView>,
@@ -1787,6 +2103,155 @@ fn report_form(case: &Case, repo: &RepoRef, cx: &mut Context<MainView>) -> Div {
                 })),
         )
         .child(chips)
+}
+
+/// リポジトリの運用を選ぶ欄。押すとすぐに決まり、既定のものを選ぶと「決めていない」に戻る
+fn workflow_form(repo_id: u64, plan: &Plan, cx: &mut Context<MainView>) -> Div {
+    let problems = plan.problems.iter().map(|problem| {
+        div()
+            .text_xs()
+            .text_color(rgb(COLOR_LINK))
+            .child(SharedString::from(format!(
+                "いまのルールに合いません: {problem}"
+            )))
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .child(choice_row(
+            "変更の入れ方",
+            ("workflow-integration", repo_id),
+            &plan.integrations,
+            cx,
+            move |view, value, cx| {
+                view.change_workflow(repo_id, |w| w.integration = value, cx);
+            },
+        ))
+        .child(choice_row(
+            "マージ先",
+            ("workflow-target", repo_id),
+            &plan.targets,
+            cx,
+            move |view, value, cx| view.change_workflow(repo_id, |w| w.target = value, cx),
+        ))
+        .children((!plan.methods.is_empty()).then(|| {
+            choice_row(
+                "マージの方法",
+                ("workflow-method", repo_id),
+                &plan.methods,
+                cx,
+                move |view, value, cx| view.change_workflow(repo_id, |w| w.method = value, cx),
+            )
+        }))
+        .children(problems)
+}
+
+/// 選ぶ札を並べた 1 行。選べないものは薄く出し、下に理由を書く。
+/// `choose` には、既定のものを選んだときは None を渡す
+fn choice_row<T: Clone + 'static>(
+    label: &'static str,
+    (name, repo_id): (&'static str, u64),
+    choices: &[Choice<T>],
+    cx: &mut Context<MainView>,
+    choose: impl Fn(&mut MainView, Option<T>, &mut Context<MainView>) + Clone + 'static,
+) -> Div {
+    let mut chips = div().flex().flex_wrap().gap_2();
+    let mut reasons: Vec<&str> = Vec::new();
+    for (i, choice) in choices.iter().enumerate() {
+        let text = if choice.is_default {
+            format!("{}（既定）", choice.label)
+        } else {
+            choice.label.clone()
+        };
+        let id = SharedString::from(format!("{name}-{repo_id}-{i}"));
+        let mut item = chip(id, text, choice.selected);
+        if let Some(reason) = &choice.blocked {
+            item = item.opacity(0.45).cursor_not_allowed();
+            if !reasons.contains(&reason.as_str()) {
+                reasons.push(reason);
+            }
+        } else {
+            let value = (!choice.is_default).then(|| choice.value.clone());
+            let choose = choose.clone();
+            item = item.on_click(
+                cx.listener(move |view, _: &ClickEvent, _, cx| choose(view, value.clone(), cx)),
+            );
+        }
+        chips = chips.child(item);
+    }
+    let reasons = (!reasons.is_empty()).then(|| {
+        div()
+            .text_xs()
+            .text_color(rgb(COLOR_MUTED))
+            .child(SharedString::from(format!(
+                "薄いものは選べません: {}",
+                reasons.join("、")
+            )))
+    });
+    div()
+        .flex()
+        .gap_2()
+        .child(
+            div()
+                .w(px(130.))
+                .flex_shrink_0()
+                .py_1()
+                .text_sm()
+                .text_color(rgb(COLOR_MUTED))
+                .child(label),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(chips)
+                .children(reasons),
+        )
+}
+
+/// ブランチと PR のルールの詳細
+fn rules_details(rules: Option<&Result<RepoRules, String>>) -> Div {
+    let details = div().flex().flex_col().gap_2().px_3().pb_3().text_xs();
+    let groups = match rules {
+        Some(Ok(rules)) => rules.details(),
+        // 長いエラーは、たたんだ行では切れるので、ここで全部見せる
+        Some(Err(e)) => {
+            return details
+                .text_color(rgb(COLOR_NG))
+                .child(SharedString::from(e.clone()));
+        }
+        None => return details,
+    };
+    details.children(groups.into_iter().map(|group| {
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(COLOR_GITHUB))
+                    .child(SharedString::from(group.title)),
+            )
+            .children(group.rows.into_iter().map(|(label, text)| {
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(130.))
+                            .flex_shrink_0()
+                            .text_color(rgb(COLOR_MUTED))
+                            .child(label),
+                    )
+                    .child(div().flex_1().min_w_0().child(SharedString::from(text)))
+            }))
+    }))
 }
 
 /// 図の上に出す、選ぶ・変えるための欄の枠

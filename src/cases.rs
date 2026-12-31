@@ -15,9 +15,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::project_usage::Usage;
 use crate::store;
+use crate::workflow::Workflow;
 
 /// 保存ファイルの形の版（形を変えたら上げて、読むときに移し替える）
-const FILE_VERSION: u32 = 4;
+const FILE_VERSION: u32 = 6;
 const FILE_NAME: &str = "cases.json";
 /// エラー文に出す、ファイルの中身の名前
 const FILE_LABEL: &str = "案件";
@@ -103,7 +104,7 @@ pub enum Link {
 pub enum ReportBasis {
     /// 案件の Backlog のプロジェクト。必ず、リポジトリとつないだもの
     Backlog { space: String, project_id: u64 },
-    /// そのリポジトリの GitHub の Issue
+    /// そのリポジトリの GitHub の Issue。必ず、案件のタスク管理に入れたもの
     GithubIssues,
 }
 
@@ -135,6 +136,14 @@ pub struct Report {
     pub basis: ReportBasis,
 }
 
+/// リポジトリごとの運用の設定
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoWorkflow {
+    pub repo_id: u64,
+    #[serde(flatten)]
+    pub workflow: Workflow,
+}
+
 /// 案件 1 つ
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Case {
@@ -145,6 +154,9 @@ pub struct Case {
     pub projects: Vec<ProjectRef>,
     #[serde(default)]
     pub repos: Vec<RepoRef>,
+    /// GitHub の Issue をタスク管理に使うリポジトリの ID（版 5 までのファイルにはない）
+    #[serde(default)]
+    pub issues: Vec<u64>,
     /// この PC での共有フォルダ（原本の置き場所）の場所
     #[serde(default)]
     pub shares: Vec<String>,
@@ -155,6 +167,9 @@ pub struct Case {
     /// 作業報告のもとにするもの。リポジトリごとに 1 つまで（版 3 までのファイルにはない）
     #[serde(default)]
     pub reports: Vec<Report>,
+    /// ブランチと PR の運用。既定から変えたリポジトリだけ（版 4 までのファイルにはない）
+    #[serde(default)]
+    pub workflows: Vec<RepoWorkflow>,
 }
 
 impl Case {
@@ -174,6 +189,14 @@ impl Case {
         self.linked_repos(links.map(|l| l.repo_id))
     }
 
+    /// GitHub の Issue をタスク管理に使うリポジトリ
+    pub fn issue_repos(&self) -> Vec<&RepoRef> {
+        self.issues
+            .iter()
+            .filter_map(|id| self.repos.iter().find(|r| r.id == *id))
+            .collect()
+    }
+
     /// リポジトリの作業報告のもとにするもの（決めていなければ None）
     pub fn report_basis(&self, repo_id: u64) -> Option<&ReportBasis> {
         let report = self.reports.iter().find(|r| r.repo_id == repo_id)?;
@@ -186,20 +209,37 @@ impl Case {
         self.projects.iter().find(|p| link.is_of(p))
     }
 
-    /// 案件に入っていないものへの線と、線のなくなった作業報告の設定を消す
+    /// リポジトリの運用（決めていなければ既定）
+    pub fn workflow(&self, repo_id: u64) -> Workflow {
+        let found = self.workflows.iter().find(|w| w.repo_id == repo_id);
+        found.map(|w| w.workflow.clone()).unwrap_or_default()
+    }
+
+    /// 案件に入っていないものへの線と、もとのなくなった作業報告の設定を消す
     fn drop_dangling_links(&mut self) {
         let has_repo = |id: u64| self.repos.iter().any(|r| r.id == id);
         self.project_links
             .retain(|l| has_repo(l.repo_id) && self.projects.iter().any(|p| l.is_of(p)));
         self.share_links
             .retain(|l| has_repo(l.repo_id) && self.shares.contains(&l.share));
+        self.workflows.retain(|w| has_repo(w.repo_id));
+        self.issues.retain(|id| has_repo(*id));
         self.reports.retain(|report| {
             has_repo(report.repo_id)
-                && report
-                    .basis
-                    .link(report.repo_id)
-                    .is_none_or(|link| self.project_links.contains(&link))
+                && match report.basis.link(report.repo_id) {
+                    Some(link) => self.project_links.contains(&link),
+                    None => self.issues.contains(&report.repo_id),
+                }
         });
+    }
+
+    /// 作業報告のもとにしている Issue を、タスク管理に入れる（タスク管理に Issue がなかった前の版からの移行）
+    fn add_reported_issues(&mut self) {
+        for report in &self.reports {
+            if report.basis == ReportBasis::GithubIssues && !self.issues.contains(&report.repo_id) {
+                self.issues.push(report.repo_id);
+            }
+        }
     }
 
     /// 入っているものをすべてつなぐ（線を持たなかった前の版からの移行）
@@ -275,10 +315,12 @@ impl Cases {
             name: name.to_string(),
             projects: Vec::new(),
             repos: Vec::new(),
+            issues: Vec::new(),
             shares: Vec::new(),
             project_links: Vec::new(),
             share_links: Vec::new(),
             reports: Vec::new(),
+            workflows: Vec::new(),
         });
         id
     }
@@ -294,16 +336,23 @@ impl Cases {
     }
 
     /// リポジトリを入れる（入っていれば、表示用の名前を新しくする）。
-    /// ほかの案件に入っていれば、そこから移す（前の案件での線は消える）
+    /// ほかの案件に入っていれば、そこから移す（前の案件での線は消え、運用と、Issue をタスク管理に使うことは一緒に移る）
     pub fn add_repo(&mut self, id: u64, repo: RepoRef) {
         if self.get(id).is_none() {
             return;
         }
+        let (mut moved, mut uses_issues) = (Vec::new(), false);
         for case in self.cases.iter_mut().filter(|c| c.id != id) {
+            moved.extend(case.workflows.extract_if(.., |w| w.repo_id == repo.id));
+            uses_issues |= case.issues.contains(&repo.id);
             case.repos.retain(|r| r.id != repo.id);
             case.drop_dangling_links();
         }
         if let Some(case) = self.get_mut(id) {
+            case.workflows.extend(moved);
+            if uses_issues {
+                case.issues.push(repo.id);
+            }
             match case.repos.iter_mut().find(|r| r.id == repo.id) {
                 Some(old) => *old = repo,
                 None => case.repos.push(repo),
@@ -337,7 +386,7 @@ impl Cases {
     }
 
     /// リポジトリの作業報告のもとにするものを決める（None なら未設定に戻す）。
-    /// つないでいない Backlog なら、つなぐ
+    /// つないでいない Backlog ならつなぎ、タスク管理に入れていない Issue なら入れる
     pub fn set_report(&mut self, id: u64, repo_id: u64, basis: Option<ReportBasis>) {
         let Some(case) = self.get_mut(id) else {
             return;
@@ -350,14 +399,44 @@ impl Cases {
                 case.project_links.push(link);
             }
             case.reports.push(Report { repo_id, basis });
+            case.add_reported_issues();
         }
         // 両端が案件になければ、ここで線も設定も消える
+        case.drop_dangling_links();
+    }
+
+    /// リポジトリの運用を決める
+    pub fn set_workflow(&mut self, id: u64, repo_id: u64, workflow: Workflow) {
+        let Some(case) = self.get_mut(id) else {
+            return;
+        };
+        case.workflows.retain(|w| w.repo_id != repo_id);
+        if workflow != Workflow::default() {
+            case.workflows.push(RepoWorkflow { repo_id, workflow });
+        }
         case.drop_dangling_links();
     }
 
     pub fn remove_repo(&mut self, id: u64, repo_id: u64) {
         if let Some(case) = self.get_mut(id) {
             case.repos.retain(|r| r.id != repo_id);
+            case.drop_dangling_links();
+        }
+    }
+
+    /// リポジトリの GitHub の Issue を、タスク管理に入れる（リポジトリが案件になければ何もしない）
+    pub fn add_issues(&mut self, id: u64, repo_id: u64) {
+        if let Some(case) = self.get_mut(id) {
+            if !case.issues.contains(&repo_id) {
+                case.issues.push(repo_id);
+            }
+            case.drop_dangling_links();
+        }
+    }
+
+    pub fn remove_issues(&mut self, id: u64, repo_id: u64) {
+        if let Some(case) = self.get_mut(id) {
+            case.issues.retain(|i| *i != repo_id);
             case.drop_dangling_links();
         }
     }
@@ -441,6 +520,9 @@ impl Cases {
         if file.version < 2 {
             file.cases.iter_mut().for_each(Case::link_all);
         }
+        if file.version < 6 {
+            file.cases.iter_mut().for_each(Case::add_reported_issues);
+        }
         Ok(Some(Self { cases: file.cases }))
     }
 
@@ -490,6 +572,7 @@ mod tests {
 
     use super::*;
     use crate::project_usage::{Audience, Purpose};
+    use crate::workflow::{Integration, Method};
 
     fn repo(id: u64) -> RepoRef {
         RepoRef {
@@ -672,6 +755,54 @@ mod tests {
     }
 
     #[test]
+    fn issues_can_manage_tasks() {
+        let mut cases = Cases::default();
+        let (a, b) = (cases.add("A"), cases.add("B"));
+        cases.add_issues(a, 1);
+        assert!(cases.get(a).unwrap().issues.is_empty());
+        cases.add_repo(a, repo(1));
+        cases.add_repo(a, repo(2));
+        cases.add_issues(a, 1);
+        cases.add_issues(a, 1);
+        // 作業報告のもとに選ぶと、タスク管理にも入る
+        cases.set_report(a, 2, Some(ReportBasis::GithubIssues));
+        assert_eq!(cases.get(a).unwrap().issue_repos(), [&repo(1), &repo(2)]);
+        // タスク管理から外すと、作業報告の設定も消える。リポジトリは残る
+        cases.remove_issues(a, 2);
+        let case = cases.get(a).unwrap();
+        assert_eq!((case.issues.len(), case.reports.len()), (1, 0));
+        assert_eq!(case.repos.len(), 2);
+        // リポジトリと一緒に移り、一緒に外れる
+        cases.add_repo(b, repo(1));
+        assert!(cases.get(a).unwrap().issues.is_empty());
+        assert_eq!(cases.get(b).unwrap().issues, [1]);
+        cases.remove_repo(b, 1);
+        assert!(cases.get(b).unwrap().issues.is_empty());
+    }
+
+    #[test]
+    fn workflow_moves_with_the_repo() {
+        let mut cases = Cases::default();
+        let (a, b) = (cases.add("A"), cases.add("B"));
+        let squash = Workflow {
+            method: Some(Method::Squash),
+            ..Workflow::default()
+        };
+        // 案件にないリポジトリのものは持たない
+        cases.set_workflow(a, 1, squash.clone());
+        assert!(cases.get(a).unwrap().workflows.is_empty());
+        cases.add_repo(a, repo(1));
+        cases.set_workflow(a, 1, squash.clone());
+        cases.add_repo(b, repo(1));
+        assert!(cases.get(a).unwrap().workflows.is_empty());
+        assert_eq!(cases.get(b).unwrap().workflow(1), squash);
+        // 既定に戻したものは保存しない
+        cases.set_workflow(b, 1, Workflow::default());
+        assert!(cases.get(b).unwrap().workflows.is_empty());
+        assert_eq!(cases.get(b).unwrap().workflow(1), Workflow::default());
+    }
+
+    #[test]
     fn makes_cases_from_old_links() {
         let link = |r, p| OldLink {
             repo: repo(r),
@@ -708,6 +839,15 @@ mod tests {
             1,
             Some(ReportBasis::backlog(&project("a.backlog.jp", 10))),
         );
+        cases.set_workflow(
+            id,
+            1,
+            Workflow {
+                integration: Some(Integration::Merge),
+                target: Some("develop".into()),
+                method: None,
+            },
+        );
         cases.save_to(&path).unwrap();
         assert_eq!(Cases::load_from(&path), Ok(Some(cases)));
 
@@ -731,6 +871,15 @@ mod tests {
         let old = old.get(1).unwrap();
         assert_eq!(old.projects[0].usage, Usage::default());
         assert!(old.project_links.is_empty());
+
+        // Issue をタスク管理に入れられなかった版は、作業報告のもとにしていたものを入れて読む
+        fs::write(
+            &path,
+            r#"{"version":5,"cases":[{"id":1,"name":"A","repos":[{"id":1,"full_name":"o/a"},{"id":2,"full_name":"o/b"}],"reports":[{"repo_id":2,"basis":"github_issues"}]}]}"#,
+        )
+        .unwrap();
+        let old = Cases::load_from(&path).unwrap().unwrap();
+        assert_eq!(old.get(1).unwrap().issues, [2]);
 
         fs::write(&path, r#"{"version":99,"cases":[]}"#).unwrap();
         assert!(Cases::load_from(&path).is_err());

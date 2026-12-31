@@ -7,8 +7,9 @@ Windows 用のデスクトップアプリ（Rust）。アプリの目的は、�
 方針:
 
 - 高度な機能は持たせない。AI がプロジェクトの状態を判断するための**事実を渡す**ところまでにし、評価や判定はしない
-- 要件・仕様・設計・テストの理解は、GitHub のリポジトリの中のナレッジベースで行う。タスク・問答・自動で処理すべきことは Backlog に集める
+- 要件・仕様・設計・テストの理解は、GitHub のリポジトリの中のナレッジベースで行う。タスク・問答・自動で処理すべきことは、タスク管理（Backlog か GitHub の Issue）に集める
 - ナレッジは読むだけ。機械的に作ったり直したりしない。共有フォルダは場所と有無だけを扱い、中の原本は読み書きしない
+- **GitHub のルール・ブランチ保護・リポジトリの設定は、絶対に書き換えない**（利用者の指示）。書き換える処理やツールを作らず、開発の作業中に gh などで変えることもしない。GitHub への問い合わせは `github_api.rs` を通し、GET と GraphQL の query だけにする
 - 原本と接続しているかは、プロジェクト自体の状態として扱う（ナレッジの `index.md` の `x-project-sources`）。切り離し済みなら、原本が見つからなくてもエラーにしない
 
 実装済み: 土台、Backlog の課題の読み取り、プロジェクトの状態、案件のまとまりとつながりの図。後回し: Backlog への書き込み（アプリ側で確認してから）。保留: okfast（OKF 文書の検索）の組み込み
@@ -21,9 +22,13 @@ Windows 用のデスクトップアプリ（Rust）。アプリの目的は、�
 - Backlog のスペース（複数）に OAuth 2.0 か API キーで接続し、認証情報を Windows の資格情報マネージャーに保存する（API キーは使えなくなる見込みのため OAuth を加えた）
 - 案件に名前を付け、Backlog のプロジェクト・GitHub のリポジトリ・共有フォルダをいくつでも入れ、つながりを図で示す。箱から箱へドラッグして線を引き（Backlog ↔ リポジトリ、共有フォルダ ↔ リポジトリ）、箱はアプリが並べる。線は対応を示すだけで、読める課題の範囲は変えない。1 つのリポジトリは 1 つの案件にだけ入る（フォルダから案件を 1 つに決めるため）
 - Backlog のプロジェクトに、案件ごとの使い方（用途・閲覧範囲（自社・協力会社・顧客）・AI の書き込みの可否・メモ）を付け、MCP の返事に添える。読める課題の範囲は変えない。「未設定」を「自社だけ」や「可」と扱わない。書き込みのツールを作るときは、「可」のプロジェクトだけを対象にする
-- リポジトリごとに、作業報告のもとにするもの（案件の Backlog のどれか、またはそのリポジトリの GitHub の Issue）を 1 つ決め、MCP の返事に添える（`Case::reports`。Backlog は線のあるものに限り、線を外すと設定も消える）。Issue を読むツールはまだない
+- リポジトリごとに、作業報告のもとにするもの（案件の Backlog のどれか、またはそのリポジトリの GitHub の Issue）を 1 つ決め、MCP の返事に添える（`Case::reports`。Backlog は線のあるものに限り、線を外すと設定も消える）。Issue は `github_issues` / `github_issue` で読む（タスク管理に入れたリポジトリだけ。書き込みはない）
+- 図の左の列は「タスク管理」で、Backlog のプロジェクトか、案件のリポジトリの GitHub の Issue を入れる（`Case::issues`）。作業報告のもとを Issue にしたものは必ずここに入り、外すと設定も消える。公開リポジトリの Issue は誰でも読めることを画面と MCP の返事に出す
 - リポジトリに、この PC の作業場所（ローカルリポジトリ。Windows・WSL。1 つのリポジトリに複数可）を登録し、ブランチや未コミットの変更を出す。git は読み取りだけに使う
-- Claude Code から MCP のツール（いまのプロジェクト・プロジェクトの状態・課題の一覧・課題の詳細）を使えるようにする。いまは読み取りだけ
+- Claude Code から MCP のツール（いまのプロジェクト・プロジェクトの状態・Backlog の課題と GitHub の Issue の一覧・詳細）を使えるようにする。いまは読み取りだけ
+- リポジトリごとに、GitHub のブランチと PR のルール（既定のマージ先・PR が必須か・必須のチェック・マージの方法など）を読み、案件の画面に折りたたんで出し、`project_status` でも返す
+- リポジトリごとに、ブランチと PR の運用（PR を使うか・マージ先・マージの方法）を、GitHub のルールが許す範囲から選べる（`workflow.rs`・`Case::workflows`）。既定は PR とマージコミット。ルールに合わなくなっても勝手に変えず、合わないことを伝える
+- Windows と WSL のディストリビューションごとに、Claude Code から使えるか（登録とつながり）を「接続の設定」と、作業場所の箱のバッジに出す（`claude_clients.rs`）。登録は変えない
 - 認証で WebView は使わない。ブラウザが要るときは標準ブラウザを開く
 
 ## GUI
@@ -57,14 +62,19 @@ src/
   gateway.rs       # ツールの依頼を受けて実行する。いまの案件を決める
   backlog_issues.rs # Backlog の課題を読んで文章にする
   knowledge.rs     # リポジトリのナレッジ（OKF）の事実を集める（git grep で数えるだけ）
+  github_api.rs    # GitHub への問い合わせ（gh）。GET と GraphQL の query だけ
+  github_issues.rs # GitHub の Issue を読んで文章にする（読み取り専用）
+  github_rules.rs  # GitHub のブランチと PR のルールを読む（読み取り専用）
   main.rs          # 入口。画面（GPUI のビュー）、ウィンドウの開閉、トレイとのつなぎ込み
   tray.rs          # タスクトレイのアイコンとメニュー
+  claude_clients.rs # Windows と WSL ごとの Claude Code から使えるかの確認（claude mcp get）
   claude_auth.rs   # Claude のサブスクの確認（claude auth status）
   github_auth.rs   # GitHub のログイン状態・ブラウザログイン・リポジトリ一覧（gh）
   backlog.rs       # Backlog の接続の確認と認証情報の保存（複数スペース）・プロジェクト一覧
   backlog_oauth.rs # Backlog の OAuth 2.0 のログイン（許可の受け取り・トークンの発行と更新）
   cases.rs         # 案件（%APPDATA%\project-bridge\cases.json）と、前の版の links.json からの移行
   project_usage.rs # Backlog のプロジェクトの使い方（用途・閲覧範囲（自社・協力会社・顧客）・AI の書き込みの可否・メモ）
+  workflow.rs      # ブランチと PR の運用。GitHub のルールが許す範囲と合わせる
   case_view.rs     # 案件の画面（つながりの図、足すものを選ぶ欄）
   case_drag.rs     # 図で、箱をつかんでつなぐ・入れる・移す操作。落としたフォルダの見分け
   case_map.rs      # つながりの図の、箱の並べ方・線の形・動きの計算
@@ -73,6 +83,7 @@ src/
   scroll.rs        # ホイールで、画面全体と中の一覧のどちらを動かすかを決める
   store.rs         # 設定ファイル（%APPDATA%\project-bridge）の読み書きの共通処理
   cli.rs           # 外部コマンドを、コンソール窓を出さずに呼ぶ共通処理
+scripts/update.ps1 # ふだん使う版を %USERPROFILE%\.project-bridge に置き、起動し直す
 knowledge/         # このプロジェクトのナレッジ（OKF 0.3）。目的・決めたことと理由・実装の仕組み。入口は index.md
 target/            # ビルド成果物（Git 管理外）
 ```
@@ -100,12 +111,14 @@ cargo run            # 実行
 cargo test           # テスト
 cargo fmt            # 整形
 cargo clippy         # lint
+.\scripts\update.ps1 # ふだん使う版（Claude Code に登録してあるもの）を最新にする
 ```
 
 ## 約束
 
 - 回答・コメント・コミットメッセージは日本語で書く
 - 変更したら `cargo fmt` と `cargo clippy` を通し、`cargo test` が通ることを確かめてから報告する
+- アプリの動きが変わる変更をしたら、上の確認のあとに `.\scripts\update.ps1` を実行し、Claude Code からいつも最新版が使えるようにする（利用者の指示）。アプリが起動し直すことを利用者に伝える
 - 依存クレートを足すときは、何のために入れるかを利用者に伝える
 - コミット・push は利用者に頼まれたときだけ行う
 

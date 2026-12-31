@@ -20,6 +20,7 @@ x-project-sources: detached
 ## 何をどう決めたか
 
 - [ポートを開かない MCP ゲートウェイ](decisions/mcp-gateway.md)
+- [ふだん使う版をビルドの場所と分けて置く](decisions/installed-copy.md)
 - [評価せず、事実だけを渡す](decisions/facts-only.md)
 - [原本との接続はプロジェクトの状態](decisions/project-sources.md)
 - [Backlog の認証は OAuth 2.0 を加える](decisions/backlog-oauth.md)
@@ -27,7 +28,10 @@ x-project-sources: detached
 - [まとめる単位は案件](decisions/case-as-unit.md)
 - [線は 1 本ずつ持ち、箱はアプリが並べる](decisions/links-and-layout.md)
 - [Backlog の使い方を属性で伝える](decisions/project-usage.md)
+- [タスク管理に Backlog か GitHub の Issue を選ぶ](decisions/task-management.md)
 - [作業報告のもとをリポジトリごとに決める](decisions/report-basis.md)
+- [GitHub のルールは読むだけにする](decisions/github-rules.md)
+- [ブランチと PR の運用をリポジトリごとに選ぶ](decisions/workflow.md)
 
 ## どう実装したか
 

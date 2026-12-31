@@ -9,9 +9,13 @@ mod case_map;
 mod case_view;
 mod cases;
 mod claude_auth;
+mod claude_clients;
 mod cli;
 mod gateway;
+mod github_api;
 mod github_auth;
+mod github_issues;
+mod github_rules;
 mod knowledge;
 mod local_repos;
 mod project_usage;
@@ -19,6 +23,7 @@ mod scroll;
 mod store;
 mod text_input;
 mod tray;
+mod workflow;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -32,7 +37,10 @@ use backlog_oauth::OAuthApp;
 use case_view::{CaseScreen, Picking};
 use cases::{Cases, RepoRef};
 use claude_auth::AuthStatus;
+use claude_clients::{ClientStatus, Place};
 use github_auth::{GithubStatus, Repo};
+use github_issues::IssueFacts;
+use github_rules::RepoRules;
 use gpui::{
     App, Bounds, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle,
     KeyDownEvent, PathPromptOptions, QuitMode, ScrollEvent, ScrollHandle, SharedString, Stateful,
@@ -153,6 +161,10 @@ struct MainView {
     locals: LocalRepos,
     /// ローカルリポジトリの状態（入っていなければ確認中）
     local_info: HashMap<Location, LocalInfo>,
+    /// GitHub のブランチと PR のルール（リポジトリの ID ごと。None なら確認中）
+    rules: HashMap<u64, Option<Result<RepoRules, String>>>,
+    /// タスク管理に使う GitHub の Issue の事実（リポジトリの ID ごと。None なら確認中）
+    issues: HashMap<u64, Option<Result<IssueFacts, String>>>,
     /// ホイールで、いま動かしているもの
     wheel: Wheel,
     /// 選ぶ欄のスクロール位置
@@ -161,6 +173,8 @@ struct MainView {
     gateway: Result<(), String>,
     /// 登録コマンドをコピーしたときの知らせ
     gateway_note: Option<Result<String, String>>,
+    /// この PC の Claude Code ごとの、使えるかの確認（None なら確認中）
+    clients: Vec<(Place, Option<ClientStatus>)>,
 }
 
 /// ローカルリポジトリについて確かめたこと
@@ -225,10 +239,13 @@ impl MainView {
             projects: ProjectList::NotLoaded,
             locals: LocalRepos::default(),
             local_info: HashMap::new(),
+            rules: HashMap::new(),
+            issues: HashMap::new(),
             wheel: Wheel::default(),
             picker_scroll: ScrollHandle::new(),
             gateway: gateway::start(),
             gateway_note: None,
+            clients: Vec::new(),
         };
         let locals = local_repos::load();
         let known: Result<Vec<RepoRef>, String> = locals
@@ -248,6 +265,7 @@ impl MainView {
         }
         // 起動したら、裏でそれぞれにアクセスできるかを確かめる
         view.check_claude(cx);
+        view.check_clients(cx);
         view.check_github(cx);
         view.load_backlog(cx);
         view.check_locals(cx);
@@ -295,6 +313,45 @@ impl MainView {
         });
     }
 
+    /// この PC の Claude Code から使えるかをまとめて確かめる（止まっている WSL は起動しない）
+    fn check_clients(&mut self, cx: &mut Context<Self>) {
+        Self::run_in_background(cx, claude_clients::places, |view, places, cx| {
+            let mut old = std::mem::take(&mut view.clients);
+            for place in places {
+                let index = old.iter().position(|(p, _)| *p == place);
+                let status = index.and_then(|i| old.swap_remove(i).1);
+                view.clients.push((place.clone(), status));
+                view.check_client(place, false, cx);
+            }
+        });
+    }
+
+    /// 利用者の操作で確かめ直す（止まっている WSL は起動する）
+    fn recheck_client(&mut self, place: Place, cx: &mut Context<Self>) {
+        if let Some((_, status)) = self.clients.iter_mut().find(|(p, _)| *p == place) {
+            *status = None;
+        }
+        self.check_client(place, true, cx);
+        cx.notify();
+    }
+
+    fn check_client(&mut self, place: Place, start_wsl: bool, cx: &mut Context<Self>) {
+        let target = place.clone();
+        Self::run_in_background(
+            cx,
+            move || claude_clients::check(&target, start_wsl),
+            move |view, status, _| {
+                let Some((_, current)) = view.clients.iter_mut().find(|(p, _)| *p == place) else {
+                    return;
+                };
+                // WSL は使わないとすぐ止まるので、前に確かめた結果があれば残す
+                if status != ClientStatus::WslStopped || current.is_none() {
+                    *current = Some(status);
+                }
+            },
+        );
+    }
+
     fn check_github(&mut self, cx: &mut Context<Self>) {
         self.github = GithubState::Checking;
         Self::run_in_background(cx, github_auth::check, |view, status, cx| {
@@ -303,10 +360,74 @@ impl MainView {
             // アクセスできると分かったら、リポジトリの一覧も取る
             if logged_in {
                 view.load_repos(cx);
+                view.load_github(cx);
             } else {
                 view.repos = RepoList::NotLoaded;
             }
         });
+    }
+
+    /// GitHub にアクセスできると確かめられたか
+    fn github_ready(&self) -> bool {
+        matches!(&self.github, GithubState::Done(status) if status.is_ok())
+    }
+
+    /// いまの案件について GitHub から読むもののうち、まだ読んでいないものを読む
+    fn load_github(&mut self, cx: &mut Context<Self>) {
+        self.load_rules(cx);
+        self.load_issues(cx);
+    }
+
+    /// いまの案件のタスク管理に使う Issue の数などを読む
+    fn load_issues(&mut self, cx: &mut Context<Self>) {
+        if !self.github_ready() {
+            return;
+        }
+        let repos: Vec<RepoRef> = self
+            .current_case()
+            .map(|case| case.issue_repos().into_iter().cloned().collect())
+            .unwrap_or_default();
+        for repo in repos {
+            if self.issues.contains_key(&repo.id) {
+                continue;
+            }
+            self.issues.insert(repo.id, None);
+            Self::run_in_background(
+                cx,
+                move || github_issues::facts(&repo.full_name),
+                move |view, result, _| {
+                    view.issues.insert(repo.id, Some(result));
+                },
+            );
+        }
+    }
+
+    /// いまの案件のリポジトリのうち、まだ読んでいないものの、ブランチと PR のルールを読む
+    fn load_rules(&mut self, cx: &mut Context<Self>) {
+        if !self.github_ready() {
+            return;
+        }
+        let repos: Vec<(RepoRef, Option<String>)> = self
+            .current_case()
+            .iter()
+            .flat_map(|case| {
+                let repos = case.repos.iter();
+                repos.map(|r| (r.clone(), case.workflow(r.id).target))
+            })
+            .collect();
+        for (repo, target) in repos {
+            if self.rules.contains_key(&repo.id) {
+                continue;
+            }
+            self.rules.insert(repo.id, None);
+            Self::run_in_background(
+                cx,
+                move || github_rules::read(&repo.full_name, target.as_deref()),
+                move |view, result, _| {
+                    view.rules.insert(repo.id, Some(result));
+                },
+            );
+        }
     }
 
     /// アクセスできるリポジトリの一覧を取る
@@ -386,6 +507,7 @@ impl MainView {
                     |v, cx| v.copy_register_command(true, cx),
                 )),
         );
+        section = section.child(self.clients_list(cx));
         if let Some(note) = &self.gateway_note {
             let (text, color) = match note {
                 Ok(text) => (text, COLOR_MUTED),
@@ -399,6 +521,47 @@ impl MainView {
             );
         }
         section
+    }
+
+    /// この PC の Claude Code（Windows と WSL ごと）から使えるかの一覧
+    fn clients_list(&self, cx: &mut Context<Self>) -> Div {
+        let mut list = div().flex().flex_col().gap_1().text_sm();
+        for (i, (place, status)) in self.clients.iter().enumerate() {
+            let (text, color) = match status {
+                None => ("確認しています…".to_string(), COLOR_MUTED),
+                Some(status) => (status.message(), client_color(status)),
+            };
+            let place = place.clone();
+            let recheck = status.is_some().then(|| {
+                case_view::link(
+                    ("client-check", i),
+                    "確かめる",
+                    cx,
+                    move |view, _, cx| view.recheck_client(place.clone(), cx),
+                )
+            });
+            list = list.child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(px(150.))
+                            .flex_shrink_0()
+                            .truncate()
+                            .child(SharedString::from(self.clients[i].0.label())),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(rgb(color))
+                            .child(SharedString::from(text)),
+                    )
+                    .children(recheck),
+            );
+        }
+        list
     }
 
     /// 関連付けたローカルリポジトリの状態をまとめて確かめる（止まっている WSL は起動しない）
@@ -979,6 +1142,9 @@ fn backlog_row(index: usize, entry: &BacklogSpace, cx: &mut Context<MainView>) -
 fn badge(text: impl Into<SharedString>, color: u32) -> Div {
     div()
         .flex_shrink_0()
+        // 箱より長いものは、後ろを省く
+        .max_w_full()
+        .truncate()
         .px_2()
         .rounded_md()
         .border_1()
@@ -986,6 +1152,15 @@ fn badge(text: impl Into<SharedString>, color: u32) -> Div {
         .text_xs()
         .text_color(rgb(color))
         .child(text.into())
+}
+
+/// Claude Code から使えるかの色
+fn client_color(status: &ClientStatus) -> u32 {
+    match status.is_ok() {
+        Some(true) => COLOR_OK,
+        Some(false) => COLOR_NG,
+        None => COLOR_MUTED,
+    }
 }
 
 /// 1 つのサービスの欄
@@ -1058,6 +1233,10 @@ impl MainView {
             cx,
             |v, cx| {
                 v.show_settings = !v.show_settings;
+                // 登録したあとに開き直したとき、いまの状態が出るようにする
+                if v.show_settings {
+                    v.check_clients(cx);
+                }
                 cx.notify();
             },
         ))

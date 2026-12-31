@@ -17,7 +17,7 @@ status: stable
 
 - リポジトリごとに、案件の Backlog のどれか 1 つ、そのリポジトリの GitHub の Issue、未設定から選ぶ
 - Backlog は、[線](links-and-layout.md)のあるものに限る。つないでいないものを選ぶと線も引き、線を外すと未設定に戻る
-- Issue は、案件に Backlog が 1 つもなくても選べる
+- Issue は、案件に Backlog が 1 つもなくても選べる。選ぶと[タスク管理](task-management.md)にも入り、そこから外すと未設定に戻る
 - リポジトリの箱にバッジで出し、Claude Code にも伝える。未設定なら、作業報告を書く前に利用者に確かめるよう伝える
 
 ## 解釈
@@ -27,4 +27,4 @@ status: stable
 ## 結果
 
 - アプリは作業報告を作らず、どこにも書き込まない
-- Issue を読むツールはまだない（[残っていること](../requirements/open-items.md)）
+- Issue も Backlog の課題と同じように、[MCP のツール](../designs/mcp-tools.md)で読める
