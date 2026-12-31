@@ -14,6 +14,7 @@ mod gateway;
 mod github_auth;
 mod knowledge;
 mod local_repos;
+mod project_usage;
 mod scroll;
 mod store;
 mod text_input;
@@ -140,6 +141,8 @@ struct MainView {
     name_input: Entity<TextInput>,
     /// 選ぶ欄の絞り込みの入力欄
     filter_input: Entity<TextInput>,
+    /// Backlog のプロジェクトの使い方のメモ
+    note_input: Entity<TextInput>,
     /// 共有フォルダがこの PC にあるか（入っていなければ確認中）
     share_found: HashMap<String, bool>,
     /// 共有フォルダを確かめた回数（後から届いた古い結果を捨てるため）
@@ -189,6 +192,11 @@ impl MainView {
             view.on_filter_input(event, cx)
         })
         .detach();
+        let note_input = cx.new(|cx| TextInput::new("メモ（例: 仕様の質問はここに集める）", cx));
+        cx.subscribe(&note_input, |view, _, event, cx| {
+            view.on_note_input(event, cx)
+        })
+        .detach();
         let mut view = Self {
             claude: None,
             github: GithubState::Checking,
@@ -211,6 +219,7 @@ impl MainView {
             show_settings: false,
             name_input,
             filter_input,
+            note_input,
             share_found: HashMap::new(),
             share_check: 0,
             projects: ProjectList::NotLoaded,

@@ -19,6 +19,7 @@ use crate::cases::{self, Case, Cases, Link, ProjectRef, RepoRef};
 use crate::github_auth::Repo;
 use crate::knowledge::Sources;
 use crate::local_repos::{LocalStatus, Location};
+use crate::project_usage::{Audience, Purpose, Usage};
 use crate::text_input::InputEvent;
 use crate::{
     COLOR_BUTTON, COLOR_FOCUS, COLOR_INPUT, COLOR_LINK, COLOR_MUTED, COLOR_NG, COLOR_OK,
@@ -38,6 +39,14 @@ const COLOR_OVER: u32 = 0x2b5173;
 const LINE_REACH: f32 = 8.;
 /// 箱の上端から、共有フォルダの線を出す高さ（作業場所の線と重ならないように下げる）
 const SHARE_LINE_Y: f32 = BOX_HEIGHT - 14.;
+/// 箱の左右の余白と枠（合計）
+const BOX_PADDING: f32 = 26.;
+/// バッジの文字の幅（全角・半角 1 文字）・左右の余白と枠・間・1 行分の高さ
+const BADGE_CHAR: f32 = 12.;
+const BADGE_ASCII: f32 = 8.;
+const BADGE_PADDING: f32 = 18.;
+const BADGE_GAP: f32 = 4.;
+const BADGE_ROW: f32 = 26.;
 /// 図の幅の下限（これより狭いウィンドウでは、右側が切れる）
 const MIN_MAP_WIDTH: f32 = 620.;
 /// 画面の端から図までの余白（左右の合計）
@@ -50,11 +59,19 @@ pub enum Picking {
     Repo,
 }
 
+/// Backlog のプロジェクトの使い方を、変えている途中のもの（メモは `note_input` にある）
+pub struct UsageForm {
+    project: ProjectRef,
+    usage: Usage,
+}
+
 /// 案件の画面の状態
 #[derive(Default)]
 pub struct CaseScreen {
     pub selected: Option<u64>,
     pub picking: Option<Picking>,
+    /// 使い方を変えている Backlog のプロジェクト
+    pub usage_form: Option<UsageForm>,
     /// 名前を変えている
     pub renaming: bool,
     /// 削除してよいかを確かめている
@@ -93,6 +110,8 @@ struct Card {
     detail: String,
     detail_color: u32,
     border: u32,
+    /// 文字と色
+    badges: Vec<(&'static str, u32)>,
     links: Vec<Stateful<Div>>,
 }
 
@@ -130,6 +149,7 @@ impl MainView {
     /// 選びかけ・入力しかけのものをやめる
     fn close_forms(&mut self) {
         self.screen.picking = None;
+        self.screen.usage_form = None;
         self.screen.renaming = false;
         self.screen.deleting = false;
         self.screen.note = None;
@@ -158,6 +178,7 @@ impl MainView {
             return;
         };
         self.screen.picking = None;
+        self.screen.usage_form = None;
         self.screen.deleting = false;
         self.screen.renaming = true;
         self.name_input
@@ -197,6 +218,47 @@ impl MainView {
             self.screen.picking = None;
         }
         cx.notify();
+    }
+
+    fn start_usage(&mut self, project: &ProjectRef, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_forms();
+        self.screen.usage_form = Some(UsageForm {
+            project: project.clone(),
+            usage: project.usage.clone(),
+        });
+        self.note_input
+            .update(cx, |input, cx| input.start(&project.usage.note, window, cx));
+        cx.notify();
+    }
+
+    fn change_usage(&mut self, change: impl FnOnce(&mut Usage), cx: &mut Context<Self>) {
+        if let Some(form) = &mut self.screen.usage_form {
+            change(&mut form.usage);
+            cx.notify();
+        }
+    }
+
+    fn finish_usage(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.current_case().map(|c| c.id) else {
+            return;
+        };
+        let Some(UsageForm { project, mut usage }) = self.screen.usage_form.take() else {
+            return;
+        };
+        usage.note = self.note_input.read(cx).value().trim().to_string();
+        self.edit_cases(|cases| cases.set_usage(id, &project, usage), cx);
+    }
+
+    /// 使い方のメモの入力欄で起きたことを受ける
+    pub fn on_note_input(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
+        match event {
+            InputEvent::Changed => {}
+            InputEvent::Submitted => self.finish_usage(cx),
+            InputEvent::Cancelled => {
+                self.screen.usage_form = None;
+                cx.notify();
+            }
+        }
     }
 
     fn delete_case(&mut self, cx: &mut Context<Self>) {
@@ -364,6 +426,12 @@ impl MainView {
         if let Some(picking) = self.screen.picking {
             panel = panel.child(self.picker(picking, case, cx));
         }
+        // 開いている間に案件から外したものは出さない
+        if let Some(form) = &self.screen.usage_form
+            && case.projects.iter().any(|p| p.same(&form.project))
+        {
+            panel = panel.child(self.usage_form(form, cx));
+        }
         panel = panel.child(self.case_map(case, window, cx));
         screen = screen.child(panel);
         screen
@@ -494,9 +562,14 @@ impl MainView {
             })
             .collect();
         let width = (f32::from(window.viewport_size().width) - MAP_MARGIN).max(MIN_MAP_WIDTH);
+        let project_heights: Vec<f32> = case
+            .projects
+            .iter()
+            .map(|p| project_height(p, case_map::column_width(width)))
+            .collect();
         let mut map = case_map::layout(&case_map::Input {
             width,
-            projects: case.projects.len(),
+            projects: &project_heights,
             repos: &folder_counts,
             shares: shares.len(),
             project_links: &project_links,
@@ -565,7 +638,8 @@ impl MainView {
         }
         for (i, (project, position)) in case.projects.iter().zip(&map.projects).enumerate() {
             let item = Item::Project(project.clone());
-            let card = place(position, project_card(i, case.id, project, cx));
+            let card =
+                place(position, project_card(i, case.id, project, cx)).h(px(project_heights[i]));
             canvas = canvas.child(self.item_box(("map-project", i), card, item, cx));
         }
 
@@ -618,6 +692,7 @@ impl MainView {
                     detail: "ナレッジを正とするので、共有フォルダは不要".into(),
                     detail_color: COLOR_MUTED,
                     border: COLOR_PANEL,
+                    badges: Vec::new(),
                     links: Vec::new(),
                 },
             ));
@@ -630,6 +705,7 @@ impl MainView {
                     detail: "原本を取り込む人だけ設定すればよい".into(),
                     detail_color: COLOR_MUTED,
                     border: COLOR_PANEL,
+                    badges: Vec::new(),
                     links: Vec::new(),
                 },
             ));
@@ -962,6 +1038,79 @@ impl MainView {
         }
     }
 
+    /// Backlog のプロジェクトの使い方を変える欄
+    fn usage_form(&self, form: &UsageForm, cx: &mut Context<Self>) -> Div {
+        let row = |label: &'static str| {
+            div().flex().flex_wrap().items_center().gap_2().child(
+                div()
+                    .w(px(130.))
+                    .flex_shrink_0()
+                    .text_sm()
+                    .text_color(rgb(COLOR_MUTED))
+                    .child(label),
+            )
+        };
+        let mut purposes = row("用途（複数可）");
+        for (i, purpose) in Purpose::ALL.into_iter().enumerate() {
+            let on = form.usage.purposes.contains(&purpose);
+            purposes = purposes.child(chip(("usage-purpose", i), purpose.label(), on).on_click(
+                cx.listener(move |view, _: &ClickEvent, _, cx| {
+                    view.change_usage(|usage| usage.toggle(purpose), cx)
+                }),
+            ));
+        }
+        let mut audience = row("閲覧範囲");
+        let choices = Audience::ALL.map(Some).into_iter().chain([None]);
+        for (i, value) in choices.enumerate() {
+            let label = value.map_or("未設定", Audience::label);
+            audience = audience.child(
+                chip(("usage-audience", i), label, form.usage.audience == value).on_click(
+                    cx.listener(move |view, _: &ClickEvent, _, cx| {
+                        view.change_usage(|usage| usage.audience = value, cx)
+                    }),
+                ),
+            );
+        }
+        let mut ai_write = row("AI の書き込み");
+        let choices = [(Some(true), "可"), (Some(false), "不可"), (None, "未設定")];
+        for (i, (value, label)) in choices.into_iter().enumerate() {
+            ai_write = ai_write.child(
+                chip(("usage-ai-write", i), label, form.usage.ai_write == value).on_click(
+                    cx.listener(move |view, _: &ClickEvent, _, cx| {
+                        view.change_usage(|usage| usage.ai_write = value, cx)
+                    }),
+                ),
+            );
+        }
+        let project = &form.project;
+        form_box()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(SharedString::from(format!(
+                                "{} {}（{}）の使い方",
+                                project.key, project.name, project.space
+                            ))),
+                    )
+                    .child(button("usage-ok", "決定", cx, |v, cx| v.finish_usage(cx)))
+                    .child(button("usage-cancel", "やめる", cx, |v, cx| {
+                        v.screen.usage_form = None;
+                        cx.notify();
+                    })),
+            )
+            .child(purposes)
+            .child(audience)
+            .child(ai_write)
+            .child(self.note_input.clone())
+    }
+
     /// 案件に足すものを選ぶ欄
     fn picker(&self, picking: Picking, case: &Case, cx: &mut Context<Self>) -> Div {
         let title = match picking {
@@ -970,14 +1119,7 @@ impl MainView {
             }
             Picking::Repo => "追加する GitHub のリポジトリを、押すか、下の図へドラッグしてください",
         };
-        let picker = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(COLOR_LINK))
+        let picker = form_box()
             .child(
                 div()
                     .flex()
@@ -1076,6 +1218,7 @@ impl MainView {
                     id: project.id,
                     key: project.project_key.clone(),
                     name: project.name.clone(),
+                    usage: Usage::default(),
                 };
                 if !matches(words, &[&project.key, &project.name, space]) {
                     continue;
@@ -1191,9 +1334,57 @@ impl Card {
             detail: detail.into(),
             detail_color: COLOR_LINK,
             border: COLOR_LINK,
+            badges: Vec::new(),
             links: vec![action],
         }
     }
+}
+
+/// 付けた使い方のバッジ。未設定のものは出さない
+fn usage_badges(usage: &Usage) -> Vec<(&'static str, u32)> {
+    let audience = usage.audience.map(|audience| match audience {
+        Audience::Own => ("閲覧: 自社", COLOR_MUTED),
+        Audience::Partner => ("閲覧: 協力会社", COLOR_LINK),
+        Audience::Customer => ("閲覧: 顧客", COLOR_LINK),
+    });
+    let ai_write = usage.ai_write.map(|allowed| {
+        if allowed {
+            ("AI 書き込み可", COLOR_OK)
+        } else {
+            ("AI 書き込み不可", COLOR_MUTED)
+        }
+    });
+    let purposes = usage.purpose_labels().into_iter();
+    audience
+        .into_iter()
+        .chain(ai_write)
+        .chain(purposes.map(|label| (label, COLOR_BACKLOG)))
+        .collect()
+}
+
+/// バッジのおおよその幅（実際より狭く見積もると箱からはみ出すので、広めにする）
+fn badge_width(label: &str) -> f32 {
+    let chars = label.chars();
+    let text: f32 = chars
+        .map(|c| {
+            if c.is_ascii() {
+                BADGE_ASCII
+            } else {
+                BADGE_CHAR
+            }
+        })
+        .sum();
+    text + BADGE_PADDING
+}
+
+/// バッジがすべて収まる、プロジェクトの箱の高さ
+fn project_height(project: &ProjectRef, width: f32) -> f32 {
+    let widths: Vec<f32> = usage_badges(&project.usage)
+        .iter()
+        .map(|(label, _)| badge_width(label))
+        .collect();
+    let rows = case_map::wrapped_rows(&widths, BADGE_GAP, width - BOX_PADDING);
+    BOX_HEIGHT + rows as f32 * BADGE_ROW
 }
 
 fn project_card(
@@ -1203,17 +1394,24 @@ fn project_card(
     cx: &mut Context<MainView>,
 ) -> Card {
     let url = format!("https://{}/projects/{}", project.space, project.key);
-    let target = project.clone();
+    let (edited, target) = (project.clone(), project.clone());
     Card {
         title: format!("{} {}", project.key, project.name),
         is_path: false,
         detail: project.space.clone(),
         detail_color: COLOR_MUTED,
+        badges: usage_badges(&project.usage),
         border: COLOR_BACKLOG,
         links: vec![
             link(("project-open", index), "開く", cx, move |_, _, cx| {
                 cx.open_url(&url)
             }),
+            link(
+                ("project-usage", index),
+                "使い方",
+                cx,
+                move |v, window, cx| v.start_usage(&edited, window, cx),
+            ),
             link(("project-remove", index), "外す", cx, move |v, _, cx| {
                 v.edit_cases(|cases| cases.remove_project(case_id, &target), cx)
             }),
@@ -1248,6 +1446,7 @@ fn repo_card(index: usize, case_id: u64, view: &RepoView, cx: &mut Context<MainV
         detail: view.detail.clone(),
         detail_color: COLOR_MUTED,
         border: COLOR_GITHUB,
+        badges: Vec::new(),
         links,
     }
 }
@@ -1284,6 +1483,7 @@ fn folder_card(
         detail,
         detail_color,
         border: COLOR_PC,
+        badges: Vec::new(),
         links: vec![
             link(link_id("open"), "開く", cx, move |_, _, cx| {
                 cx.open_with_system(&open.windows_path())
@@ -1317,6 +1517,7 @@ fn share_card(
         detail: detail.into(),
         detail_color,
         border: COLOR_PC,
+        badges: Vec::new(),
         links: vec![
             link(("share-open", index), "開く", cx, move |_, _, cx| {
                 cx.open_with_system(Path::new(&open))
@@ -1330,6 +1531,15 @@ fn share_card(
 
 /// 図の箱
 fn map_box(position: &Position, width: f32, card: Card) -> Div {
+    let badges = (!card.badges.is_empty()).then(|| {
+        let badges = card.badges.into_iter();
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(BADGE_GAP))
+            .py(px(2.))
+            .children(badges.map(|(label, color)| badge(label, color)))
+    });
     let mut links = div().flex().gap_3().text_xs();
     for link in card.links {
         links = links.child(link);
@@ -1363,6 +1573,7 @@ fn map_box(position: &Position, width: f32, card: Card) -> Div {
                 .text_color(rgb(card.detail_color))
                 .child(SharedString::from(card.detail)),
         )
+        .children(badges)
         .child(links)
 }
 
@@ -1484,6 +1695,35 @@ fn link(
             cx.stop_propagation();
             on_click(view, window, cx)
         }))
+}
+
+/// 図の上に出す、選ぶ・変えるための欄の枠
+fn form_box() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(COLOR_LINK))
+}
+
+/// 押して選ぶ札
+fn chip(id: impl Into<ElementId>, label: &'static str, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(if on { COLOR_FOCUS } else { COLOR_MUTED }))
+        .bg(rgb(if on { COLOR_OVER } else { COLOR_INPUT }))
+        .text_sm()
+        .text_color(rgb(if on { COLOR_TEXT } else { COLOR_MUTED }))
+        .cursor_pointer()
+        .child(label)
 }
 
 fn picker_row(index: usize) -> Stateful<Div> {

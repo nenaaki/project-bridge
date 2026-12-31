@@ -261,13 +261,18 @@ fn format_list(project: &ProjectRef, issues: &[Issue], total: u64, offset: u32) 
         "{} {}（{}）の課題: 全 {total} 件",
         project.key, project.name, project.space
     );
+    let usage = project.usage.describe();
     if issues.is_empty() {
+        let _ = write!(text, "\n{usage}");
         text.push_str("\n表示する課題はありません");
         return text;
     }
     let first = u64::from(offset) + 1;
     let last = u64::from(offset) + issues.len() as u64;
-    let _ = write!(text, "のうち {first}〜{last} 件目（更新の新しい順）");
+    let _ = write!(
+        text,
+        "のうち {first}〜{last} 件目（更新の新しい順）\n{usage}"
+    );
     for issue in issues {
         let _ = write!(
             text,
@@ -297,10 +302,11 @@ fn format_detail(project: &ProjectRef, issue: &Issue, comments: &[Comment]) -> S
         }
     };
     let mut text = format!(
-        "{} {}\n{}\n状態: {}\n種別: {}\n担当: {}\n優先度: {}\n期限: {}\nカテゴリー: {}\nマイルストーン: {}\n登録: {}\n更新: {}\n\n## 詳細\n",
+        "{} {}\n{}\nプロジェクトの{}\n状態: {}\n種別: {}\n担当: {}\n優先度: {}\n期限: {}\nカテゴリー: {}\nマイルストーン: {}\n登録: {}\n更新: {}\n\n## 詳細\n",
         issue.issue_key,
         issue.summary,
         issue_url(project, issue),
+        project.usage.describe(),
         issue.status.name,
         name(&issue.issue_type),
         name(&issue.assignee),
@@ -358,6 +364,7 @@ mod tests {
             id: 10,
             key: "APP".into(),
             name: "アプリ".into(),
+            usage: Default::default(),
         }
     }
 
@@ -398,6 +405,10 @@ mod tests {
         assert!(text.contains(
             "- APP-1 [未対応] 直す（担当: なし、優先度: 中、期限: 2026-02-03、更新: 2026-01-02）"
         ));
+        assert!(
+            text.contains("\n用途: 未設定 ／ 閲覧範囲: 未設定 ／ AI の書き込み: 未設定\n- APP-1")
+        );
+        assert!(format_list(&project(), &[], 0, 0).contains("用途: 未設定"));
         assert!(text.contains("offset=2"));
         assert!(!format_list(&project(), &[issue()], 1, 0).contains("offset="));
     }
@@ -411,6 +422,7 @@ mod tests {
         .unwrap();
         let text = format_detail(&project(), &issue(), &comments);
         assert!(text.contains("https://example.backlog.jp/view/APP-1"));
+        assert!(text.contains("\nプロジェクトの用途: 未設定"));
         assert!(text.contains("マイルストーン: v1"));
         assert!(text.contains("B\n見ました"));
         assert!(!text.contains(" A\n"));

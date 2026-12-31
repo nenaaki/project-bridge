@@ -278,6 +278,7 @@ mod tests {
             id: 7,
             key: "SHOP".into(),
             name: "販売".into(),
+            usage: Default::default(),
         });
         let share = Item::Share(r"C:\共有\営業".into());
         let app = Item::Repo(repo(1, "example/app"));

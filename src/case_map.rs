@@ -7,7 +7,9 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 pub const BOX_HEIGHT: f32 = 80.;
-const ROW: f32 = BOX_HEIGHT + 12.;
+/// 上下の箱の間
+const BOX_GAP: f32 = 12.;
+const ROW: f32 = BOX_HEIGHT + BOX_GAP;
 pub const COLUMN_GAP: f32 = 60.;
 /// 作業場所と共有フォルダの間に足す隙間
 const SHARE_GAP: f32 = 8.;
@@ -19,7 +21,8 @@ const MOVE_TIME: Duration = Duration::from_millis(220);
 /// 図に出すもの。線は、それぞれの並びの中の番号の組
 pub struct Input<'a> {
     pub width: f32,
-    pub projects: usize,
+    /// プロジェクトごとの箱の高さ（付けたバッジの数で変わる）
+    pub projects: &'a [f32],
     /// リポジトリごとの、この PC の作業場所の数
     pub repos: &'a [usize],
     pub shares: usize,
@@ -48,10 +51,11 @@ pub struct Map {
 }
 
 pub fn layout(input: &Input) -> Map {
-    let column_width = ((input.width - COLUMN_GAP * 2.) / 3.).floor();
+    let column_width = column_width(input.width);
     let column = |index: usize| index as f32 * (column_width + COLUMN_GAP);
     let repo_count = input.repos.len();
-    let (project_order, repo_order) = arrange(input.projects, repo_count, input.project_links);
+    let (project_order, repo_order) =
+        arrange(input.projects.len(), repo_count, input.project_links);
 
     let mut repos = vec![Position::default(); repo_count];
     let mut folders = vec![Vec::new(); repo_count];
@@ -72,13 +76,13 @@ pub fn layout(input: &Input) -> Map {
     }
 
     // プロジェクトは、つないだリポジトリの高さの平均に置き、重なるときは下へずらす
-    let mut projects = vec![Position::default(); input.projects.max(1)];
+    let mut projects = vec![Position::default(); input.projects.len().max(1)];
     let mut free = 0_f32;
     for &project in &project_order {
         let linked = partners(input.project_links, project, |(p, r)| (p, repos[r].y));
         let y = mean(&linked).map_or(free, |mean| mean.max(free));
         projects[project] = Position { x: column(0), y };
-        free = y + ROW;
+        free = y + input.projects[project] + BOX_GAP;
     }
 
     // 共有フォルダは作業場所の下に、つないだリポジトリの順で並べる
@@ -102,8 +106,9 @@ pub fn layout(input: &Input) -> Map {
 
     let height = projects
         .iter()
-        .chain(&shares)
-        .map(|b| b.y + BOX_HEIGHT)
+        .enumerate()
+        .map(|(i, b)| b.y + input.projects.get(i).unwrap_or(&BOX_HEIGHT))
+        .chain(shares.iter().map(|b| b.y + BOX_HEIGHT))
         .fold(0., f32::max);
     Map {
         column_width,
@@ -113,6 +118,26 @@ pub fn layout(input: &Input) -> Map {
         folders,
         shares,
     }
+}
+
+/// 図の列の幅
+pub fn column_width(width: f32) -> f32 {
+    ((width - COLUMN_GAP * 2.) / 3.).floor()
+}
+
+/// 幅 `widths` のものを左から並べ、`limit` を超えたら折り返すときの行の数
+pub fn wrapped_rows(widths: &[f32], gap: f32, limit: f32) -> usize {
+    let mut rows = 0;
+    let mut used = f32::INFINITY;
+    for width in widths {
+        if used + gap + width > limit {
+            rows += 1;
+            used = *width;
+        } else {
+            used += gap + width;
+        }
+    }
+    rows
 }
 
 /// `own` につながる相手の値を集める。`pick` は線を（自分, 相手の値）にする
@@ -326,7 +351,7 @@ mod tests {
     ) -> Map {
         layout(&Input {
             width: 900.,
-            projects,
+            projects: &vec![BOX_HEIGHT; projects],
             repos,
             shares,
             project_links,
@@ -347,6 +372,20 @@ mod tests {
     }
 
     #[test]
+    fn tall_projects_push_the_next_down() {
+        let map = layout(&Input {
+            width: 900.,
+            projects: &[150., BOX_HEIGHT],
+            repos: &[],
+            shares: 0,
+            project_links: &[],
+            share_links: &[],
+        });
+        assert_eq!(map.projects[1].y, 150. + BOX_GAP);
+        assert_eq!(map.height, 150. + BOX_GAP + BOX_HEIGHT);
+    }
+
+    #[test]
     fn empty_case_has_placeholders() {
         let map = map(0, &[], 0, &[], &[]);
         assert_eq!(
@@ -355,6 +394,15 @@ mod tests {
         );
         assert_eq!(map.shares[0].y, 0.);
         assert!(map.folders.is_empty());
+    }
+
+    #[test]
+    fn counts_wrapped_rows() {
+        assert_eq!(wrapped_rows(&[], 4., 100.), 0);
+        assert_eq!(wrapped_rows(&[48., 48.], 4., 100.), 1);
+        assert_eq!(wrapped_rows(&[48., 49., 30.], 4., 100.), 2);
+        // 1 つで幅を超えるものも 1 行に数える
+        assert_eq!(wrapped_rows(&[200., 10.], 4., 100.), 2);
     }
 
     #[test]

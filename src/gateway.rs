@@ -119,11 +119,12 @@ impl CurrentProject {
         }
         for p in &self.case.projects {
             text.push_str(&format!(
-                "\nBacklog: {} {}（{}、対応するリポジトリ: {}）",
+                "\nBacklog: {} {}（{}、対応するリポジトリ: {}）\n  {}",
                 p.key,
                 p.name,
                 p.space,
-                names(&self.case.repos_of_project(p))
+                names(&self.case.repos_of_project(p)),
+                p.usage.describe()
             ));
         }
         for (repo, locations) in &self.others {
@@ -364,6 +365,7 @@ fn find_repo(
 mod tests {
     use super::*;
     use crate::cases::{Link, ProjectLink};
+    use crate::project_usage::{Audience, Purpose, Usage};
 
     fn repo(id: u64, full_name: &str) -> RepoRef {
         RepoRef {
@@ -415,6 +417,7 @@ mod tests {
             id: 1,
             key: key.into(),
             name: key.into(),
+            usage: Default::default(),
         }
     }
 
@@ -429,6 +432,13 @@ mod tests {
             id,
             Link::Project(ProjectLink::new(&project("example.backlog.jp", "SHOP"), 1)),
         );
+        let usage = Usage {
+            purposes: vec![Purpose::Customer],
+            audience: Some(Audience::Customer),
+            ai_write: Some(false),
+            note: String::new(),
+        };
+        cases.set_usage(id, &project("example.backlog.jp", "SHOP"), usage);
         let text = CurrentProject {
             location: folder(r"C:\app"),
             repo: repo(1, "example/app"),
@@ -443,6 +453,7 @@ mod tests {
             text,
             "案件: 販売システム\nフォルダ: C:\\app\nGitHub: example/app\n\
 Backlog: SHOP SHOP（example.backlog.jp、対応するリポジトリ: example/app）\n\
+\x20 用途: お客様連絡 ／ 閲覧範囲: 顧客 ／ AI の書き込み: 不可\n\
 同じ案件のリポジトリ: example/docs（C:\\docs）\n\
 同じ案件のリポジトリ: example/infra（この PC のフォルダは未設定）\n\
 共有フォルダ（原本の置き場所）: C:\\ない\\共有（この PC に見つからない、取り込むリポジトリ: 指定なし）"

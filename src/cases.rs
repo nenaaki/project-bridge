@@ -13,10 +13,11 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::project_usage::Usage;
 use crate::store;
 
 /// 保存ファイルの形の版（形を変えたら上げて、読むときに移し替える）
-const FILE_VERSION: u32 = 2;
+const FILE_VERSION: u32 = 3;
 const FILE_NAME: &str = "cases.json";
 /// エラー文に出す、ファイルの中身の名前
 const FILE_LABEL: &str = "案件";
@@ -49,6 +50,9 @@ pub struct ProjectRef {
     pub key: String,
     /// 表示用のプロジェクト名
     pub name: String,
+    /// この案件での使い方（版 2 までのファイルにはない）
+    #[serde(default)]
+    pub usage: Usage,
 }
 
 impl ProjectRef {
@@ -277,13 +281,25 @@ impl Cases {
         }
     }
 
-    /// Backlog のプロジェクトを入れる（入っていれば、表示用の名前を新しくする）
+    /// Backlog のプロジェクトを入れる（入っていれば、使い方を残して、表示用の名前を新しくする）
     pub fn add_project(&mut self, id: u64, project: ProjectRef) {
         if let Some(case) = self.get_mut(id) {
             match case.projects.iter_mut().find(|p| p.same(&project)) {
-                Some(old) => *old = project,
+                Some(old) => {
+                    let usage = std::mem::take(&mut old.usage);
+                    *old = ProjectRef { usage, ..project };
+                }
                 None => case.projects.push(project),
             }
+        }
+    }
+
+    /// 案件に入っているプロジェクトの使い方を変える
+    pub fn set_usage(&mut self, id: u64, project: &ProjectRef, usage: Usage) {
+        if let Some(case) = self.get_mut(id)
+            && let Some(found) = case.projects.iter_mut().find(|p| p.same(project))
+        {
+            found.usage = usage;
         }
     }
 
@@ -392,6 +408,7 @@ mod tests {
     use std::fs;
 
     use super::*;
+    use crate::project_usage::{Audience, Purpose};
 
     fn repo(id: u64) -> RepoRef {
         RepoRef {
@@ -406,6 +423,7 @@ mod tests {
             id,
             key: format!("P{id}"),
             name: format!("プロジェクト{id}"),
+            usage: Usage::default(),
         }
     }
 
@@ -447,6 +465,30 @@ mod tests {
         assert_eq!(cases.get(id).unwrap().shares.len(), 2);
         cases.remove_share(id, r"C:\共有\営業");
         assert_eq!(cases.get(id).unwrap().shares, [r"C:\共有\開発"]);
+    }
+
+    #[test]
+    fn keeps_usage_per_case_when_added_again() {
+        let mut cases = Cases::default();
+        let (a, b) = (cases.add("A"), cases.add("B"));
+        let target = project("a.backlog.jp", 1);
+        cases.add_project(a, target.clone());
+        cases.add_project(b, target.clone());
+        let usage = Usage {
+            purposes: vec![Purpose::Customer],
+            audience: Some(Audience::Customer),
+            ai_write: Some(false),
+            note: "メモ".into(),
+        };
+        cases.set_usage(a, &target, usage.clone());
+        let renamed = ProjectRef {
+            name: "新しい名前".into(),
+            ..target
+        };
+        cases.add_project(a, renamed);
+        let found = &cases.get(a).unwrap().projects[0];
+        assert_eq!((found.name.as_str(), &found.usage), ("新しい名前", &usage));
+        assert_eq!(cases.get(b).unwrap().projects[0].usage, Usage::default());
     }
 
     fn project_link(p: u64, repo_id: u64) -> Link {
@@ -530,6 +572,13 @@ mod tests {
         cases.add_project(id, project("a.backlog.jp", 10));
         cases.add_share(id, r"C:\共有");
         cases.link(id, project_link(10, 1));
+        let usage = Usage {
+            purposes: vec![Purpose::Task, Purpose::Customer],
+            audience: Some(Audience::Partner),
+            ai_write: Some(true),
+            note: "メモ".into(),
+        };
+        cases.set_usage(id, &project("a.backlog.jp", 10), usage);
         cases.save_to(&path).unwrap();
         assert_eq!(Cases::load_from(&path), Ok(Some(cases)));
 
@@ -542,6 +591,17 @@ mod tests {
         let old = Cases::load_from(&path).unwrap().unwrap();
         let old = old.get(1).unwrap();
         assert_eq!((old.project_links.len(), old.share_links.len()), (2, 2));
+
+        // 使い方のない版は、未設定として読み、線は足さない
+        fs::write(
+            &path,
+            r#"{"version":2,"cases":[{"id":1,"name":"A","projects":[{"space":"a.backlog.jp","id":10,"key":"P","name":"P"}],"repos":[{"id":1,"full_name":"o/a"}]}]}"#,
+        )
+        .unwrap();
+        let old = Cases::load_from(&path).unwrap().unwrap();
+        let old = old.get(1).unwrap();
+        assert_eq!(old.projects[0].usage, Usage::default());
+        assert!(old.project_links.is_empty());
 
         fs::write(&path, r#"{"version":99,"cases":[]}"#).unwrap();
         assert!(Cases::load_from(&path).is_err());
