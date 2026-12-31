@@ -17,7 +17,7 @@ use crate::project_usage::Usage;
 use crate::store;
 
 /// 保存ファイルの形の版（形を変えたら上げて、読むときに移し替える）
-const FILE_VERSION: u32 = 3;
+const FILE_VERSION: u32 = 4;
 const FILE_NAME: &str = "cases.json";
 /// エラー文に出す、ファイルの中身の名前
 const FILE_LABEL: &str = "案件";
@@ -97,6 +97,44 @@ pub enum Link {
     Share(ShareLink),
 }
 
+/// リポジトリの作業報告を、何の課題をもとに書くか
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportBasis {
+    /// 案件の Backlog のプロジェクト。必ず、リポジトリとつないだもの
+    Backlog { space: String, project_id: u64 },
+    /// そのリポジトリの GitHub の Issue
+    GithubIssues,
+}
+
+impl ReportBasis {
+    pub fn backlog(project: &ProjectRef) -> Self {
+        Self::Backlog {
+            space: project.space.clone(),
+            project_id: project.id,
+        }
+    }
+
+    /// Backlog をもとにするときの、リポジトリとの線
+    fn link(&self, repo_id: u64) -> Option<ProjectLink> {
+        match self {
+            Self::Backlog { space, project_id } => Some(ProjectLink {
+                space: space.clone(),
+                project_id: *project_id,
+                repo_id,
+            }),
+            Self::GithubIssues => None,
+        }
+    }
+}
+
+/// リポジトリごとの、作業報告の設定
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    pub repo_id: u64,
+    pub basis: ReportBasis,
+}
+
 /// 案件 1 つ
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Case {
@@ -114,6 +152,9 @@ pub struct Case {
     pub project_links: Vec<ProjectLink>,
     #[serde(default)]
     pub share_links: Vec<ShareLink>,
+    /// 作業報告のもとにするもの。リポジトリごとに 1 つまで（版 3 までのファイルにはない）
+    #[serde(default)]
+    pub reports: Vec<Report>,
 }
 
 impl Case {
@@ -133,13 +174,32 @@ impl Case {
         self.linked_repos(links.map(|l| l.repo_id))
     }
 
-    /// 案件に入っていないものへの線を消す
+    /// リポジトリの作業報告のもとにするもの（決めていなければ None）
+    pub fn report_basis(&self, repo_id: u64) -> Option<&ReportBasis> {
+        let report = self.reports.iter().find(|r| r.repo_id == repo_id)?;
+        Some(&report.basis)
+    }
+
+    /// 作業報告のもとにする Backlog のプロジェクト（Backlog をもとにするときだけ）
+    pub fn report_project(&self, repo_id: u64) -> Option<&ProjectRef> {
+        let link = self.report_basis(repo_id)?.link(repo_id)?;
+        self.projects.iter().find(|p| link.is_of(p))
+    }
+
+    /// 案件に入っていないものへの線と、線のなくなった作業報告の設定を消す
     fn drop_dangling_links(&mut self) {
         let has_repo = |id: u64| self.repos.iter().any(|r| r.id == id);
         self.project_links
             .retain(|l| has_repo(l.repo_id) && self.projects.iter().any(|p| l.is_of(p)));
         self.share_links
             .retain(|l| has_repo(l.repo_id) && self.shares.contains(&l.share));
+        self.reports.retain(|report| {
+            has_repo(report.repo_id)
+                && report
+                    .basis
+                    .link(report.repo_id)
+                    .is_none_or(|link| self.project_links.contains(&link))
+        });
     }
 
     /// 入っているものをすべてつなぐ（線を持たなかった前の版からの移行）
@@ -218,6 +278,7 @@ impl Cases {
             shares: Vec::new(),
             project_links: Vec::new(),
             share_links: Vec::new(),
+            reports: Vec::new(),
         });
         id
     }
@@ -271,7 +332,27 @@ impl Cases {
                 Link::Project(link) => case.project_links.retain(|l| l != link),
                 Link::Share(link) => case.share_links.retain(|l| l != link),
             }
+            case.drop_dangling_links();
         }
+    }
+
+    /// リポジトリの作業報告のもとにするものを決める（None なら未設定に戻す）。
+    /// つないでいない Backlog なら、つなぐ
+    pub fn set_report(&mut self, id: u64, repo_id: u64, basis: Option<ReportBasis>) {
+        let Some(case) = self.get_mut(id) else {
+            return;
+        };
+        case.reports.retain(|r| r.repo_id != repo_id);
+        if let Some(basis) = basis {
+            if let Some(link) = basis.link(repo_id)
+                && !case.project_links.contains(&link)
+            {
+                case.project_links.push(link);
+            }
+            case.reports.push(Report { repo_id, basis });
+        }
+        // 両端が案件になければ、ここで線も設定も消える
+        case.drop_dangling_links();
     }
 
     pub fn remove_repo(&mut self, id: u64, repo_id: u64) {
@@ -548,6 +629,49 @@ mod tests {
     }
 
     #[test]
+    fn report_project_is_one_per_repo_and_follows_the_link() {
+        let mut cases = Cases::default();
+        let id = cases.add("A");
+        cases.add_repo(id, repo(1));
+        cases.add_repo(id, repo(2));
+        let (a, b) = (project("a.backlog.jp", 10), project("a.backlog.jp", 20));
+        cases.add_project(id, a.clone());
+        cases.add_project(id, b.clone());
+        let report = |cases: &Cases, repo_id| {
+            let case = cases.get(id).unwrap();
+            case.report_project(repo_id).map(|p| p.id)
+        };
+        // つないでいなければつなぎ、選び直すと入れ替わる（前の線は残る）
+        cases.set_report(id, 1, Some(ReportBasis::backlog(&a)));
+        cases.set_report(id, 1, Some(ReportBasis::backlog(&b)));
+        cases.set_report(id, 2, Some(ReportBasis::backlog(&a)));
+        assert_eq!((report(&cases, 1), report(&cases, 2)), (Some(20), Some(10)));
+        assert_eq!(cases.get(id).unwrap().project_links.len(), 3);
+        // 未設定に戻しても線は残り、線を外すと設定も消える
+        cases.set_report(id, 2, None);
+        cases.unlink(id, &project_link(20, 1));
+        assert_eq!((report(&cases, 1), report(&cases, 2)), (None, None));
+        assert_eq!(cases.get(id).unwrap().project_links.len(), 2);
+        // 案件にないものは決められない
+        cases.set_report(
+            id,
+            1,
+            Some(ReportBasis::backlog(&project("a.backlog.jp", 99))),
+        );
+        assert!(cases.get(id).unwrap().reports.is_empty());
+        // GitHub の Issue は、線がなくても決められ、リポジトリを外すと消える
+        cases.set_report(id, 1, Some(ReportBasis::GithubIssues));
+        let case = cases.get(id).unwrap();
+        assert_eq!(case.report_basis(1), Some(&ReportBasis::GithubIssues));
+        assert_eq!(
+            (case.report_project(1), case.project_links.len()),
+            (None, 2)
+        );
+        cases.remove_repo(id, 1);
+        assert!(cases.get(id).unwrap().reports.is_empty());
+    }
+
+    #[test]
     fn makes_cases_from_old_links() {
         let link = |r, p| OldLink {
             repo: repo(r),
@@ -579,6 +703,11 @@ mod tests {
             note: "メモ".into(),
         };
         cases.set_usage(id, &project("a.backlog.jp", 10), usage);
+        cases.set_report(
+            id,
+            1,
+            Some(ReportBasis::backlog(&project("a.backlog.jp", 10))),
+        );
         cases.save_to(&path).unwrap();
         assert_eq!(Cases::load_from(&path), Ok(Some(cases)));
 

@@ -10,7 +10,7 @@ use project_bridge::ipc::{self, Request, Response};
 use serde::Deserialize;
 
 use crate::backlog_issues;
-use crate::cases::{self, Case, Cases, ProjectRef, RepoRef};
+use crate::cases::{self, Case, Cases, ProjectRef, RepoRef, ReportBasis};
 use crate::knowledge;
 use crate::local_repos::{self, LocalRepos, Location};
 
@@ -107,12 +107,24 @@ fn names(repos: &[&RepoRef]) -> String {
 }
 
 impl CurrentProject {
+    /// リポジトリの作業報告のもとにするもの
+    fn report_basis(&self, repo: &RepoRef) -> String {
+        if self.case.report_basis(repo.id) == Some(&ReportBasis::GithubIssues) {
+            return format!("GitHub の Issue（{}）", repo.full_name);
+        }
+        self.case.report_project(repo.id).map_or_else(
+            || "未設定".to_string(),
+            |p| format!("Backlog の {} {}（{}）", p.key, p.name, p.space),
+        )
+    }
+
     fn describe(&self) -> String {
         let mut text = format!(
-            "案件: {}\nフォルダ: {}\nGitHub: {}",
+            "案件: {}\nフォルダ: {}\nGitHub: {}\n  作業報告のもとにするもの: {}",
             self.case.name,
             self.location.label(),
-            self.repo.full_name
+            self.repo.full_name,
+            self.report_basis(&self.repo)
         );
         if self.case.projects.is_empty() {
             text.push_str("\nBacklog: 未設定");
@@ -135,8 +147,9 @@ impl CurrentProject {
                 places.join("、")
             };
             text.push_str(&format!(
-                "\n同じ案件のリポジトリ: {}（{places}）",
-                repo.full_name
+                "\n同じ案件のリポジトリ: {}（{places}）\n  作業報告のもとにするもの: {}",
+                repo.full_name,
+                self.report_basis(repo)
             ));
         }
         for share in &self.case.shares {
@@ -439,6 +452,13 @@ mod tests {
             note: String::new(),
         };
         cases.set_usage(id, &project("example.backlog.jp", "SHOP"), usage);
+        cases.set_report(
+            id,
+            1,
+            Some(ReportBasis::backlog(&project("example.backlog.jp", "SHOP"))),
+        );
+        cases.add_repo(id, repo(2, "example/docs"));
+        cases.set_report(id, 2, Some(ReportBasis::GithubIssues));
         let text = CurrentProject {
             location: folder(r"C:\app"),
             repo: repo(1, "example/app"),
@@ -452,10 +472,13 @@ mod tests {
         assert_eq!(
             text,
             "案件: 販売システム\nフォルダ: C:\\app\nGitHub: example/app\n\
+\x20 作業報告のもとにするもの: Backlog の SHOP SHOP（example.backlog.jp）\n\
 Backlog: SHOP SHOP（example.backlog.jp、対応するリポジトリ: example/app）\n\
 \x20 用途: お客様連絡 ／ 閲覧範囲: 顧客 ／ AI の書き込み: 不可\n\
 同じ案件のリポジトリ: example/docs（C:\\docs）\n\
+\x20 作業報告のもとにするもの: GitHub の Issue（example/docs）\n\
 同じ案件のリポジトリ: example/infra（この PC のフォルダは未設定）\n\
+\x20 作業報告のもとにするもの: 未設定\n\
 共有フォルダ（原本の置き場所）: C:\\ない\\共有（この PC に見つからない、取り込むリポジトリ: 指定なし）"
         );
     }

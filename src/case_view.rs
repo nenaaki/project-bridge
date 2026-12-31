@@ -15,7 +15,7 @@ use gpui::{
 use crate::backlog::{self, Project};
 use crate::case_drag::{DragLabel, Dragged, Item};
 use crate::case_map::{self, BOX_HEIGHT, COLUMN_GAP, Curve, Motion, Position};
-use crate::cases::{self, Case, Cases, Link, ProjectRef, RepoRef};
+use crate::cases::{self, Case, Cases, Link, ProjectRef, RepoRef, ReportBasis};
 use crate::github_auth::Repo;
 use crate::knowledge::Sources;
 use crate::local_repos::{LocalStatus, Location};
@@ -72,6 +72,8 @@ pub struct CaseScreen {
     pub picking: Option<Picking>,
     /// 使い方を変えている Backlog のプロジェクト
     pub usage_form: Option<UsageForm>,
+    /// 作業報告のもとにするものを選んでいるリポジトリ
+    pub reporting: Option<u64>,
     /// 名前を変えている
     pub renaming: bool,
     /// 削除してよいかを確かめている
@@ -111,7 +113,7 @@ struct Card {
     detail_color: u32,
     border: u32,
     /// 文字と色
-    badges: Vec<(&'static str, u32)>,
+    badges: Vec<(SharedString, u32)>,
     links: Vec<Stateful<Div>>,
 }
 
@@ -150,6 +152,7 @@ impl MainView {
     fn close_forms(&mut self) {
         self.screen.picking = None;
         self.screen.usage_form = None;
+        self.screen.reporting = None;
         self.screen.renaming = false;
         self.screen.deleting = false;
         self.screen.note = None;
@@ -179,6 +182,7 @@ impl MainView {
         };
         self.screen.picking = None;
         self.screen.usage_form = None;
+        self.screen.reporting = None;
         self.screen.deleting = false;
         self.screen.renaming = true;
         self.name_input
@@ -258,6 +262,13 @@ impl MainView {
                 self.screen.usage_form = None;
                 cx.notify();
             }
+        }
+    }
+
+    fn choose_report(&mut self, repo_id: u64, basis: Option<ReportBasis>, cx: &mut Context<Self>) {
+        if let Some(id) = self.current_case().map(|c| c.id) {
+            self.screen.reporting = None;
+            self.edit_cases(|cases| cases.set_report(id, repo_id, basis), cx);
         }
     }
 
@@ -432,6 +443,11 @@ impl MainView {
         {
             panel = panel.child(self.usage_form(form, cx));
         }
+        if let Some(id) = self.screen.reporting
+            && let Some(repo) = case.repos.iter().find(|r| r.id == id)
+        {
+            panel = panel.child(report_form(case, repo, cx));
+        }
         panel = panel.child(self.case_map(case, window, cx));
         screen = screen.child(panel);
         screen
@@ -543,7 +559,6 @@ impl MainView {
         let known: Vec<Sources> = repos.iter().filter_map(|r| r.sources).collect();
         let detached = !known.is_empty() && known.iter().all(|s| *s == Sources::Detached);
         let shares: &[String] = if detached { &[] } else { &case.shares };
-        let folder_counts: Vec<usize> = repos.iter().map(|r| r.locations.len()).collect();
         let repo_index = |id: u64| case.repos.iter().position(|r| r.id == id);
         let project_links: Vec<(usize, usize)> = case
             .project_links
@@ -562,15 +577,23 @@ impl MainView {
             })
             .collect();
         let width = (f32::from(window.viewport_size().width) - MAP_MARGIN).max(MIN_MAP_WIDTH);
+        let column_width = case_map::column_width(width);
         let project_heights: Vec<f32> = case
             .projects
             .iter()
-            .map(|p| project_height(p, case_map::column_width(width)))
+            .map(|p| box_height(&usage_badges(&p.usage), column_width))
+            .collect();
+        let repo_sizes: Vec<(usize, f32)> = repos
+            .iter()
+            .map(|r| {
+                let badges = report_badges(case, r.repo.id);
+                (r.locations.len(), box_height(&badges, column_width))
+            })
             .collect();
         let mut map = case_map::layout(&case_map::Input {
             width,
             projects: &project_heights,
-            repos: &folder_counts,
+            repos: &repo_sizes,
             shares: shares.len(),
             project_links: &project_links,
             share_links: &share_links,
@@ -657,7 +680,7 @@ impl MainView {
         }
         for (i, (repo, position)) in repos.iter().zip(&map.repos).enumerate() {
             let item = Item::Repo(repo.repo.clone());
-            let card = place(position, repo_card(i, case.id, repo, cx));
+            let card = place(position, repo_card(i, case, repo, cx)).h(px(repo_sizes[i].1));
             canvas = canvas.child(self.item_box(("map-repo", i), card, item, cx));
             let folders = &map.folders[i];
             if repo.locations.is_empty() {
@@ -1341,7 +1364,7 @@ impl Card {
 }
 
 /// 付けた使い方のバッジ。未設定のものは出さない
-fn usage_badges(usage: &Usage) -> Vec<(&'static str, u32)> {
+fn usage_badges(usage: &Usage) -> Vec<(SharedString, u32)> {
     let audience = usage.audience.map(|audience| match audience {
         Audience::Own => ("閲覧: 自社", COLOR_MUTED),
         Audience::Partner => ("閲覧: 協力会社", COLOR_LINK),
@@ -1359,6 +1382,18 @@ fn usage_badges(usage: &Usage) -> Vec<(&'static str, u32)> {
         .into_iter()
         .chain(ai_write)
         .chain(purposes.map(|label| (label, COLOR_BACKLOG)))
+        .map(|(label, color)| (label.into(), color))
+        .collect()
+}
+
+/// リポジトリの箱に出す、作業報告のもとにするもの（未設定なら出さない）
+fn report_badges(case: &Case, repo_id: u64) -> Vec<(SharedString, u32)> {
+    if case.report_basis(repo_id) == Some(&ReportBasis::GithubIssues) {
+        return vec![("作業報告: Issue".into(), COLOR_GITHUB)];
+    }
+    case.report_project(repo_id)
+        .map(|p| (format!("作業報告: {}", p.key).into(), COLOR_BACKLOG))
+        .into_iter()
         .collect()
 }
 
@@ -1377,12 +1412,9 @@ fn badge_width(label: &str) -> f32 {
     text + BADGE_PADDING
 }
 
-/// バッジがすべて収まる、プロジェクトの箱の高さ
-fn project_height(project: &ProjectRef, width: f32) -> f32 {
-    let widths: Vec<f32> = usage_badges(&project.usage)
-        .iter()
-        .map(|(label, _)| badge_width(label))
-        .collect();
+/// バッジがすべて収まる箱の高さ
+fn box_height(badges: &[(SharedString, u32)], width: f32) -> f32 {
+    let widths: Vec<f32> = badges.iter().map(|(label, _)| badge_width(label)).collect();
     let rows = case_map::wrapped_rows(&widths, BADGE_GAP, width - BOX_PADDING);
     BOX_HEIGHT + rows as f32 * BADGE_ROW
 }
@@ -1419,7 +1451,8 @@ fn project_card(
     }
 }
 
-fn repo_card(index: usize, case_id: u64, view: &RepoView, cx: &mut Context<MainView>) -> Card {
+fn repo_card(index: usize, case: &Case, view: &RepoView, cx: &mut Context<MainView>) -> Card {
+    let case_id = case.id;
     let url = format!("https://github.com/{}", view.repo.full_name);
     let target = view.repo.clone();
     let repo_id = view.repo.id;
@@ -1435,6 +1468,16 @@ fn repo_card(index: usize, case_id: u64, view: &RepoView, cx: &mut Context<MainV
         ));
     }
     links.push(link(
+        ("repo-report", index),
+        "作業報告",
+        cx,
+        move |v, _, cx| {
+            v.close_forms();
+            v.screen.reporting = Some(repo_id);
+            cx.notify();
+        },
+    ));
+    links.push(link(
         ("repo-remove", index),
         "外す",
         cx,
@@ -1446,7 +1489,7 @@ fn repo_card(index: usize, case_id: u64, view: &RepoView, cx: &mut Context<MainV
         detail: view.detail.clone(),
         detail_color: COLOR_MUTED,
         border: COLOR_GITHUB,
-        badges: Vec::new(),
+        badges: report_badges(case, repo_id),
         links,
     }
 }
@@ -1697,6 +1740,55 @@ fn link(
         }))
 }
 
+/// リポジトリの作業報告のもとにするものを選ぶ欄（押すとすぐに決まる）
+fn report_form(case: &Case, repo: &RepoRef, cx: &mut Context<MainView>) -> Div {
+    let current = case.report_basis(repo.id);
+    let backlogs = case.projects.iter().map(|p| {
+        (
+            format!("{} {}", p.key, p.name),
+            Some(ReportBasis::backlog(p)),
+        )
+    });
+    let others = [
+        (
+            "GitHub の Issue".to_string(),
+            Some(ReportBasis::GithubIssues),
+        ),
+        ("未設定".to_string(), None),
+    ];
+    let mut chips = div().flex().flex_wrap().gap_2();
+    for (i, (label, basis)) in backlogs.chain(others).enumerate() {
+        let repo_id = repo.id;
+        chips = chips.child(
+            chip(("report-basis", i), label, basis.as_ref() == current).on_click(cx.listener(
+                move |view, _: &ClickEvent, _, cx| view.choose_report(repo_id, basis.clone(), cx),
+            )),
+        );
+    }
+    form_box()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(SharedString::from(format!(
+                            "{} の作業報告は、何をもとにしますか？",
+                            repo.full_name
+                        ))),
+                )
+                .child(button("report-cancel", "やめる", cx, |v, cx| {
+                    v.screen.reporting = None;
+                    cx.notify();
+                })),
+        )
+        .child(chips)
+}
+
 /// 図の上に出す、選ぶ・変えるための欄の枠
 fn form_box() -> Div {
     div()
@@ -1710,7 +1802,7 @@ fn form_box() -> Div {
 }
 
 /// 押して選ぶ札
-fn chip(id: impl Into<ElementId>, label: &'static str, on: bool) -> Stateful<Div> {
+fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) -> Stateful<Div> {
     div()
         .id(id)
         .flex_shrink_0()
@@ -1723,7 +1815,9 @@ fn chip(id: impl Into<ElementId>, label: &'static str, on: bool) -> Stateful<Div
         .text_sm()
         .text_color(rgb(if on { COLOR_TEXT } else { COLOR_MUTED }))
         .cursor_pointer()
-        .child(label)
+        .max_w_full()
+        .truncate()
+        .child(label.into())
 }
 
 fn picker_row(index: usize) -> Stateful<Div> {

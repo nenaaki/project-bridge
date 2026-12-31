@@ -23,8 +23,8 @@ pub struct Input<'a> {
     pub width: f32,
     /// プロジェクトごとの箱の高さ（付けたバッジの数で変わる）
     pub projects: &'a [f32],
-    /// リポジトリごとの、この PC の作業場所の数
-    pub repos: &'a [usize],
+    /// リポジトリごとの、この PC の作業場所の数と、箱の高さ
+    pub repos: &'a [(usize, f32)],
     pub shares: usize,
     /// （プロジェクト, リポジトリ）
     pub project_links: &'a [(usize, usize)],
@@ -62,10 +62,13 @@ pub fn layout(input: &Input) -> Map {
     let mut y = 0.;
     for &repo in &repo_order {
         repos[repo] = Position { x: column(1), y };
-        for _ in 0..input.repos[repo].max(1) {
+        let (count, height) = input.repos[repo];
+        let next = y + height + BOX_GAP;
+        for _ in 0..count.max(1) {
             folders[repo].push(Position { x: column(2), y });
             y += ROW;
         }
+        y = y.max(next);
     }
     let share_top = if repo_count > 0 { y + SHARE_GAP } else { 0. };
     if repos.is_empty() {
@@ -109,6 +112,7 @@ pub fn layout(input: &Input) -> Map {
         .enumerate()
         .map(|(i, b)| b.y + input.projects.get(i).unwrap_or(&BOX_HEIGHT))
         .chain(shares.iter().map(|b| b.y + BOX_HEIGHT))
+        .chain([y - BOX_GAP])
         .fold(0., f32::max);
     Map {
         column_width,
@@ -349,10 +353,11 @@ mod tests {
         project_links: &[(usize, usize)],
         share_links: &[(usize, usize)],
     ) -> Map {
+        let repos: Vec<(usize, f32)> = repos.iter().map(|n| (*n, BOX_HEIGHT)).collect();
         layout(&Input {
             width: 900.,
+            repos: &repos,
             projects: &vec![BOX_HEIGHT; projects],
-            repos,
             shares,
             project_links,
             share_links,
@@ -394,6 +399,22 @@ mod tests {
         );
         assert_eq!(map.shares[0].y, 0.);
         assert!(map.folders.is_empty());
+    }
+
+    #[test]
+    fn tall_repos_push_the_next_down() {
+        let map = layout(&Input {
+            width: 900.,
+            projects: &[],
+            repos: &[(1, 150.), (2, 150.), (0, BOX_HEIGHT)],
+            shares: 0,
+            project_links: &[],
+            share_links: &[],
+        });
+        let first = 150. + BOX_GAP;
+        assert_eq!(map.repos[1].y, first);
+        // 作業場所のほうが場所を取るときは、そちらに合わせる
+        assert_eq!(map.repos[2].y, first + ROW * 2.);
     }
 
     #[test]
