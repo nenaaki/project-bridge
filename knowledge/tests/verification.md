@@ -9,7 +9,7 @@ status: stable
 
 ## 変更したら行うこと
 
-`cargo fmt`・`cargo clippy`・`cargo test` を通す。`local_repos.rs` を変えたら、WSL を使うテストも `cargo test -- --include-ignored` で動かす。
+`cargo fmt`・`cargo clippy`・`cargo test` を通す。`local/` を変えたら、WSL を使うテストも `cargo test -- --include-ignored` で動かす。
 
 ## 自動テストで見ていること
 

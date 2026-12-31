@@ -9,7 +9,7 @@ Windows 用のデスクトップアプリ（Rust）。アプリの目的は、�
 - 高度な機能は持たせない。AI がプロジェクトの状態を判断するための**事実を渡す**ところまでにし、評価や判定はしない
 - 要件・仕様・設計・テストの理解は、GitHub のリポジトリの中のナレッジベースで行う。タスク・問答・自動で処理すべきことは、タスク管理（Backlog か GitHub の Issue）に集める
 - ナレッジは読むだけ。機械的に作ったり直したりしない。共有フォルダは場所と有無だけを扱い、中の原本は読み書きしない
-- **GitHub のルール・ブランチ保護・リポジトリの設定は、絶対に書き換えない**（利用者の指示）。書き換える処理やツールを作らず、開発の作業中に gh などで変えることもしない。GitHub への問い合わせは `github_api.rs` を通し、GET と GraphQL の query だけにする
+- **GitHub のルール・ブランチ保護・リポジトリの設定は、絶対に書き換えない**（利用者の指示）。書き換える処理やツールを作らず、開発の作業中に gh などで変えることもしない。GitHub への問い合わせは `github/api.rs` を通し、GET と GraphQL の query だけにする
 - 原本と接続しているかは、プロジェクト自体の状態として扱う（ナレッジの `index.md` の `x-project-sources`）。切り離し済みなら、原本が見つからなくてもエラーにしない
 
 実装済み: 土台、Backlog の課題の読み取り、プロジェクトの状態、案件のまとまりとつながりの図。後回し: Backlog への書き込み（アプリ側で確認してから）。保留: okfast（OKF 文書の検索）の組み込み
@@ -27,8 +27,8 @@ Windows 用のデスクトップアプリ（Rust）。アプリの目的は、�
 - リポジトリに、この PC の作業場所（ローカルリポジトリ。Windows・WSL。1 つのリポジトリに複数可）を登録し、ブランチや未コミットの変更を出す。git は読み取りだけに使う
 - Claude Code から MCP のツール（いまのプロジェクト・プロジェクトの状態・Backlog の課題と GitHub の Issue の一覧・詳細）を使えるようにする。いまは読み取りだけ
 - リポジトリごとに、GitHub のブランチと PR のルール（既定のマージ先・PR が必須か・必須のチェック・マージの方法など）を読み、案件の画面に折りたたんで出し、`project_status` でも返す
-- リポジトリごとに、ブランチと PR の運用（PR を使うか・マージ先・マージの方法）を、GitHub のルールが許す範囲から選べる（`workflow.rs`・`Case::workflows`）。既定は PR とマージコミット。ルールに合わなくなっても勝手に変えず、合わないことを伝える
-- Windows と WSL のディストリビューションごとに、Claude Code から使えるか（登録とつながり）を「接続の設定」と、作業場所の箱のバッジに出す（`claude_clients.rs`）。登録は変えない
+- リポジトリごとに、ブランチと PR の運用（PR を使うか・マージ先・マージの方法）を、GitHub のルールが許す範囲から選べる（`cases/workflow.rs`・`Case::workflows`）。既定は PR とマージコミット。ルールに合わなくなっても勝手に変えず、合わないことを伝える
+- Windows と WSL のディストリビューションごとに、Claude Code から使えるか（登録とつながり）を「接続の設定」と、作業場所の箱のバッジに出す（`claude/clients.rs`）。登録は変えない
 - 認証で WebView は使わない。ブラウザが要るときは標準ブラウザを開く
 
 ## GUI
@@ -37,9 +37,9 @@ Windows 用のデスクトップアプリ（Rust）。アプリの目的は、�
   - リポジトリ: https://github.com/zed-industries/gpui ／ ドキュメント: https://docs.rs/gpui ／ サイト: https://gpui.rs
 - 対象は Windows だけ。Linux 向けの既定の feature（`wayland`・`x11`）は要らないので、入れるときは `default-features = false` にして必要な feature（`font-kit`・`windows-manifest` など）だけ選ぶ
 - GPUI は版ごとに API が変わりやすい。書く前に、使っている版の docs.rs かリポジトリの examples で API を確かめる（記憶で書かない）。ソースは `~/.cargo/registry/src/*/gpui-0.3.0/` にある
-- 部品集（ボタン・入力欄など）が要るときの候補は `gpui-component`。入れるかは利用者と決める（いまは入れていない。日本語を打つ入力欄は `text_input.rs`。接続の設定の入力欄は `main.rs` の簡易版で、英数字・Backspace・Ctrl+V だけ）
-- 細い箱の片側だけの `border_dashed` は描かれない。線は `canvas` と `PathBuilder` で描く（`case_view.rs` の `paint_curve`）
-- `can_drop` が false の要素に落とすと、ドラッグしていたものは消え、外側の要素にも届かない。`can_drop` は使わず、どの要素も受け取って、中で何をするかを決める（`case_drag.rs`）
+- 部品集（ボタン・入力欄など）が要るときの候補は `gpui-component`。入れるかは利用者と決める（いまは入れていない。日本語を打つ入力欄は `ui/text_input.rs`。接続の設定の入力欄は `ui/settings/plain_input.rs` の簡易版で、英数字・Backspace・Ctrl+V だけ）
+- 細い箱の片側だけの `border_dashed` は描かれない。線は `canvas` と `PathBuilder` で描く（`ui/case/map/surface.rs` の `paint_curve`）
+- `can_drop` が false の要素に落とすと、ドラッグしていたものは消え、外側の要素にも届かない。`can_drop` は使わず、どの要素も受け取って、中で何をするかを決める（`ui/case/map/`）
 - GPUI は Windows では既定で「最後のウィンドウを閉じたら終了」する。トレイ常駐のため、トレイを出せたときは `QuitMode::Explicit` にしている
 
 ## 環境
@@ -59,28 +59,33 @@ src/
   ipc.rs           # アプリと中継コマンドのやり取り（名前付きパイプ）
   mcp.rs           # MCP のやり取り（標準入出力）とツールの一覧
   bin/project-bridge-mcp.rs  # 中継コマンド（Claude Code が起動する）
-  gateway.rs       # ツールの依頼を受けて実行する。いまの案件を決める
-  backlog_issues.rs # Backlog の課題を読んで文章にする
-  knowledge.rs     # リポジトリのナレッジ（OKF）の事実を集める（git grep で数えるだけ）
-  github_api.rs    # GitHub への問い合わせ（gh）。GET と GraphQL の query だけ
-  github_issues.rs # GitHub の Issue を読んで文章にする（読み取り専用）
-  github_rules.rs  # GitHub のブランチと PR のルールを読む（読み取り専用）
-  main.rs          # 入口。画面（GPUI のビュー）、ウィンドウの開閉、トレイとのつなぎ込み
+  main.rs          # 入口。トレイとウィンドウの開閉だけ
   tray.rs          # タスクトレイのアイコンとメニュー
-  claude_clients.rs # Windows と WSL ごとの Claude Code から使えるかの確認（claude mcp get）
-  claude_auth.rs   # Claude のサブスクの確認（claude auth status）
-  github_auth.rs   # GitHub のログイン状態・ブラウザログイン・リポジトリ一覧（gh）
-  backlog.rs       # Backlog の接続の確認と認証情報の保存（複数スペース）・プロジェクト一覧
-  backlog_oauth.rs # Backlog の OAuth 2.0 のログイン（許可の受け取り・トークンの発行と更新）
-  cases.rs         # 案件（%APPDATA%\project-bridge\cases.json）と、前の版の links.json からの移行
-  project_usage.rs # Backlog のプロジェクトの使い方（用途・閲覧範囲（自社・協力会社・顧客）・AI の書き込みの可否・メモ）
-  workflow.rs      # ブランチと PR の運用。GitHub のルールが許す範囲と合わせる
-  case_view.rs     # 案件の画面（つながりの図、足すものを選ぶ欄）
-  case_drag.rs     # 図で、箱をつかんでつなぐ・入れる・移す操作。落としたフォルダの見分け
-  case_map.rs      # つながりの図の、箱の並べ方・線の形・動きの計算
-  text_input.rs    # 日本語（IME）を打てる 1 行の入力欄
-  local_repos.rs   # ローカルリポジトリ（Windows・WSL）の関連付けと状態（%APPDATA%\project-bridge\local_repos.json）
-  scroll.rs        # ホイールで、画面全体と中の一覧のどちらを動かすかを決める
+  state/           # 画面から切り離した状態（GPUI の Entity）。mod.rs の AppState が一式を持つ
+    claude.rs      #   Claude のサブスクを使えるか
+    claude_code.rs #   Claude Code との連携（待ち受けと、使えるかの確認）
+    github.rs      #   GitHub のログインと、読んだもの（リポジトリの一覧・ルール・Issue の数）
+    backlog.rs     #   Backlog のスペースの登録と、プロジェクトの一覧
+    workspace.rs   #   案件と、作業場所・共有フォルダ（変えたらその場で保存する）
+  ui/              # 画面。mod.rs は上の帯と画面の切り替え
+    theme.rs       #   色
+    widgets.rs     #   どの画面でも使う部品（ボタン・札など）
+    text_input.rs  #   日本語（IME）を打てる 1 行の入力欄
+    scroll.rs      #   ホイールで、画面全体と中の一覧のどちらを動かすかを決める
+    settings/      #   接続の設定（サービスごとの欄と、キーを貼る簡易の入力欄 plain_input.rs）
+    case/          #   案件の画面
+      drag.rs      #     図でつかめるものと、つなげる組
+      forms/       #     開く欄（選ぶ・使い方・作業報告）。同時に開くのは 1 つだけ
+      map/         #     つながりの図（箱 cards.rs・並べ方の計算 layout.rs・組み立て scene.rs・線とマウス surface.rs）
+      rules.rs     #     ブランチと PR のルールと運用
+  gateway/         # ツールの依頼を受けて実行する（いまの案件 current.rs・状態の返事 report.rs・課題 tasks.rs・登録コマンド relay.rs）
+  backlog/         # Backlog（通信 client.rs・スペースの登録 spaces.rs・トークン tokens.rs・資格情報マネージャー secrets.rs・OAuth oauth.rs・課題 issues.rs）
+  github/          # GitHub（問い合わせ api.rs。GET と GraphQL の query だけ・ログイン auth.rs・Issue issues.rs・ルール rules.rs）
+  claude/          # Claude Code の CLI（サブスクの確認 auth.rs・Windows と WSL ごとの確認 clients.rs）
+  cases/           # 案件（中身 case.rs・全体の決まり collection.rs・保存と移行 file.rs・使い方 usage.rs・PR の運用 workflow.rs）
+  local/           # ローカルリポジトリ（場所と git location.rs・WSL wsl.rs・状態 status.rs・リモートの見分け remotes.rs・関連付け registry.rs・落としたフォルダ dropped.rs）
+  issue_text.rs    # 課題と Issue を文章にするときの共通の決まり
+  knowledge.rs     # リポジトリのナレッジ（OKF）の事実を集める（git grep で数えるだけ）
   store.rs         # 設定ファイル（%APPDATA%\project-bridge）の読み書きの共通処理
   cli.rs           # 外部コマンドを、コンソール窓を出さずに呼ぶ共通処理
 scripts/update.ps1 # ふだん使う版を %USERPROFILE%\.project-bridge に置き、起動し直す
@@ -90,16 +95,18 @@ target/            # ビルド成果物（Git 管理外）
 
 ## 実装の決まりごと
 
+- 依存は `ui` → `state` → 中の処理（`cases`・`github` など）の一方向にする。逆向きに知らせるときは、GPUI のイベント（`cx.emit`）を使う（クリックの処理中の Entity を親から触ると、二重の借用で落ちる）
+- 保存や通信を伴う状態は `state/` に、選びかけ・入力しかけのものは `ui/` に置く。画面の部品は `ui/widgets.rs` に置き、特定の画面の型に依存させない
 - 外部コマンドは `cli.rs` の `cli::run` / `cli::command` で呼ぶ（コンソール窓を出さない。`claude.cmd` のようなバッチファイルは `cmd /C` で呼ぶ）
-- CLI の呼び出しや通信など時間のかかる処理は、UI スレッドで行わない。`MainView::run_in_background` で裏のスレッドに回す
+- CLI の呼び出しや通信など時間のかかる処理は、UI スレッドで行わない。`state/mod.rs` の `run_in_background` で裏のスレッドに回す
 - 資格情報マネージャーを使うテストは、サービス名が `project-bridge-test` になる（`#[cfg(test)]`）。アプリ本来の登録（`project-bridge`）には触れない
-- 秘密情報でない設定（関連付けなど）は `%APPDATA%\project-bridge\` に JSON で保存する。テストは一時フォルダに書き、`cases::load` / `cases::load_or_migrate` / `cases::save`・`local_repos::load` / `local_repos::save`（本物の保存先）は使わない
-- MCP のためにポートを開かない。中継コマンドは MCP のやり取りだけを受け持ち、認証情報やツールの中身は持たせない（`gateway.rs` に置く）
-- ツールを足すときは `mcp.rs` の `tools` と `gateway.rs` の `handle` の両方に書く。いまの案件に入っているもの以外には触れさせない
+- 秘密情報でない設定（関連付けなど）は `%APPDATA%\project-bridge\` に JSON で保存する。テストは一時フォルダに書き、`cases::load` / `cases::load_or_migrate` / `cases::save`・`local::load` / `local::save`（本物の保存先）は使わない
+- MCP のためにポートを開かない。中継コマンドは MCP のやり取りだけを受け持ち、認証情報やツールの中身は持たせない（`gateway/` に置く）
+- ツールを足すときは `mcp.rs` の `tools` と `gateway/mod.rs` の `handle` の両方に書く。いまの案件に入っているもの以外には触れさせない
 - パイプのやり取りの形を変えたら `ipc.rs` の `VERSION` を上げる
-- WSL のリポジトリには WSL の中の git を使う（`local_repos::Location`）。止まっている WSL を、利用者の操作なしに起動しない
-- WSL が要るテストは `#[ignore]` にする。`local_repos.rs` を変えたら `cargo test -- --include-ignored` で動かす
-- 案件のリポジトリ・プロジェクトは ID で持つ（名前は表示用の控え）。保存形式を変えるときは `cases.rs` の `FILE_VERSION` を上げる
+- WSL のリポジトリには WSL の中の git を使う（`local::Location`）。止まっている WSL を、利用者の操作なしに起動しない
+- WSL が要るテストは `#[ignore]` にする。`local/` を変えたら `cargo test -- --include-ignored` で動かす
+- 案件のリポジトリ・プロジェクトは ID で持つ（名前は表示用の控え）。保存形式を変えるときは `cases/file.rs` の `FILE_VERSION` を上げる
 - 設定のファイルを読めなかったときは、上書きしないよう変更を断る（`refuse_when_broken`）
 - 画面を確かめるときは、`APPDATA` を設定のコピーに向けて起動し、本物の設定を変えない（`GH_CONFIG_DIR` は本物の `%APPDATA%\GitHub CLI` に向ける）
 

@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use crate::local_repos::Location;
+use crate::local::Location;
 
 /// 原本（共有フォルダの資料など）とつながっているかを宣言するキー。バンドルの `index.md` の frontmatter に書く
 const SOURCES_KEY: &str = "x-project-sources";

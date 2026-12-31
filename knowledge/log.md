@@ -4,6 +4,7 @@
 
 ## 2026-12-31
 
+- コードを役割ごとのクラスとフォルダに分けた（GitHub の Issue #2）。動きは変えていない
 - GitHub の Issue の一覧と詳細を読む MCP のツールを加えた
 - 図の Backlog の列をタスク管理の列にし、GitHub の Issue も入れられるようにした
 - Windows と WSL ごとの Claude Code から使えるかを、接続の設定と作業場所の箱に表示した

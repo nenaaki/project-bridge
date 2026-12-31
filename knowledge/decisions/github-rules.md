@@ -24,7 +24,7 @@ status: stable
 
 ## 書き換えを防ぐ仕組み
 
-- GitHub への問い合わせは `github_api.rs` の `get`・`get_one`（GET だけ）と `query`（GraphQL の query だけ）に限る。それ以外が増えると、テスト `only_reads` が失敗する
+- GitHub への問い合わせは `github/api.rs` の `get`・`get_one`（GET だけ）と `query`（GraphQL の query だけ）に限る。それ以外が増えると、テスト `only_reads` が失敗する
 - AI への指示は、伝えるだけである。gh には利用者の権限があるので、アプリが AI の操作を止めることはできない
 
 ## 読み取り方
