@@ -13,7 +13,7 @@ status: stable
 
 | ツール | 返すもの |
 |---|---|
-| `current_project` | 案件、タスク管理（Backlog とその使い方・GitHub の Issue）、リポジトリと作業場所、共有フォルダの場所と有無、それぞれの対応、作業報告のもと、ブランチと PR の運用 |
+| `current_project` | 案件、タスク管理（Backlog とその使い方・GitHub の Issue）、リポジトリと作業場所、共有フォルダの変数名・場所・有無、それぞれの対応、作業報告のもと、ブランチと PR の運用 |
 | `project_status` | 上の内容と、[状態を判断するための事実](../decisions/facts-only.md) |
 | `backlog_issues` | 課題の一覧。語・完了を含むか・自分の担当で絞れる |
 | `backlog_issue` | 課題 1 件の詳細と、新しいコメント（最大 20 件） |

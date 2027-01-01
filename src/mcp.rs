@@ -36,7 +36,7 @@ pub fn tools() -> Value {
         {
             "name": "current_project",
             "title": "いまのプロジェクト",
-            "description": "いま開いているフォルダに対応する案件を返す。案件のタスク管理（Backlog のプロジェクト・GitHub の Issue）・GitHub のリポジトリとこの PC での場所・共有フォルダの場所と、どの Backlog・共有フォルダがどのリポジトリに対応するか、Backlog の用途（作業タスク・お客様連絡など）・閲覧範囲・AI の書き込みの可否、リポジトリごとの作業報告のもとにするもの（Backlog か GitHub の Issue）と運用（PR を使うか・マージ先・マージの方法）がわかる。",
+            "description": "いま開いているフォルダに対応する案件を返す。案件のタスク管理（Backlog のプロジェクト・GitHub の Issue）・GitHub のリポジトリとこの PC での場所・共有フォルダの場所とその変数名、どの Backlog・共有フォルダがどのリポジトリに対応するか、Backlog の用途（作業タスク・お客様連絡など）・閲覧範囲・AI の書き込みの可否、リポジトリごとの作業報告のもとにするもの（Backlog か GitHub の Issue）と運用（PR を使うか・マージ先・マージの方法）がわかる。",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "annotations": read_only,
         },
@@ -160,7 +160,7 @@ pub fn tools() -> Value {
                             "properties": {
                                 "repo": {"type": "string", "description": "リポジトリ（owner/name）"},
                                 "backlog": backlog,
-                                "share": {"type": "string", "description": "共有フォルダの場所。backlog とどちらか片方を渡す"},
+                                "share": {"type": "string", "description": "共有フォルダの場所か変数名。backlog とどちらか片方を渡す"},
                                 "linked": {"type": "boolean", "description": "true ならつなぎ、false なら外す"},
                             },
                             "required": ["repo", "linked"],

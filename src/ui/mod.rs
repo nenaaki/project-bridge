@@ -123,6 +123,7 @@ impl Render for MainView {
         let root = div()
             .id("root")
             .overflow_y_scroll()
+            .track_scroll(self.wheel.borrow().page())
             .on_scroll(scroll::page_scrolled(&self.wheel))
             .flex()
             .flex_col()

@@ -7,10 +7,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{App, ScrollEvent, ScrollHandle, Window, px};
+use gpui::{App, Bounds, Pixels, ScrollEvent, ScrollHandle, Window, px};
 
 /// これより間があいたら、別の操作とみなす
 const PAUSE: Duration = Duration::from_millis(250);
+
+/// 見えるところまで動かすときに、下に残す余白
+const REVEAL_MARGIN: Pixels = px(24.);
 
 /// スクロールするところ
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,10 +27,16 @@ pub enum Area {
 /// ひと続きの操作で動かしているもの
 #[derive(Debug, Default)]
 pub struct Wheel {
+    /// 画面全体の位置
+    page: ScrollHandle,
     last: Option<(Area, Instant)>,
 }
 
 impl Wheel {
+    pub fn page(&self) -> &ScrollHandle {
+        &self.page
+    }
+
     /// 画面全体が動いた
     pub fn page_scrolled(&mut self, now: Instant) {
         self.last = Some((Area::Page, now));
@@ -51,6 +60,20 @@ impl Wheel {
 
 /// 画面全体と一覧で共有する `Wheel`
 pub type SharedWheel = Rc<RefCell<Wheel>>;
+
+/// `shown`（ウィンドウの中での位置）が画面の下にはみ出していたら、次の描画で見えるところまで動かす
+pub fn reveal(wheel: &SharedWheel, shown: Bounds<Pixels>, window: &Window) {
+    let page = wheel.borrow().page().clone();
+    let hidden = shown.bottom() + REVEAL_MARGIN - page.bounds().bottom();
+    if hidden > px(0.) {
+        window.on_next_frame(move |window, _| {
+            let mut offset = page.offset();
+            offset.y -= hidden;
+            page.set_offset(offset);
+            window.refresh();
+        });
+    }
+}
 
 /// 画面全体が動いたときの処理。一覧が受け持ったホイールでは呼ばれない
 pub fn page_scrolled(

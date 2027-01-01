@@ -71,6 +71,16 @@ pub struct ShareLink {
     pub repo_id: u64,
 }
 
+/// 共有フォルダの変数名。人と PC で違う場所を、文書などで同じ呼び名で指すためのもの
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareName {
+    pub share: String,
+    pub name: String,
+}
+
+/// 変数名の長さの上限
+const SHARE_NAME_MAX: usize = 64;
+
 /// 図の線 1 本
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Link {
@@ -144,6 +154,9 @@ pub struct Case {
     pub project_links: Vec<ProjectLink>,
     #[serde(default)]
     pub share_links: Vec<ShareLink>,
+    /// 共有フォルダの変数名。付けたものだけ（版 6 までのファイルにはない）
+    #[serde(default)]
+    pub share_names: Vec<ShareName>,
     /// 作業報告のもとにするもの。リポジトリごとに 1 つまで（版 3 までのファイルにはない）
     #[serde(default)]
     pub reports: Vec<Report>,
@@ -167,6 +180,36 @@ impl Case {
     pub fn repos_of_share(&self, share: &str) -> Vec<&RepoRef> {
         let links = self.share_links.iter().filter(|l| l.share == share);
         self.linked_repos(links.map(|l| l.repo_id))
+    }
+
+    /// 共有フォルダの変数名（付けていなければ None）
+    pub fn share_name(&self, share: &str) -> Option<&str> {
+        let found = self.share_names.iter().find(|n| n.share == share)?;
+        Some(&found.name)
+    }
+
+    /// 共有フォルダにこの変数名を付けられるか（空は、外すこと）
+    pub fn check_share_name(&self, share: &str, name: &str) -> Result<(), String> {
+        if name.is_empty() {
+            return Ok(());
+        }
+        let allowed = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        if !name.chars().all(allowed) || name.starts_with(|c: char| c.is_ascii_digit()) {
+            return Err(
+                "変数名に使えるのは、半角の英字・数字・_ だけです。先頭に数字は使えません".into(),
+            );
+        }
+        if name.len() > SHARE_NAME_MAX {
+            return Err(format!("変数名は {SHARE_NAME_MAX} 文字までにしてください"));
+        }
+        let mut others = self.share_names.iter().filter(|n| n.share != share);
+        match others.find(|n| n.name.eq_ignore_ascii_case(name)) {
+            Some(other) => Err(format!(
+                "{} は、ほかの共有フォルダに付いています",
+                other.name
+            )),
+            None => Ok(()),
+        }
     }
 
     /// GitHub の Issue をタスク管理に使うリポジトリ
@@ -202,6 +245,7 @@ impl Case {
             .retain(|l| has_repo(l.repo_id) && self.projects.iter().any(|p| l.is_of(p)));
         self.share_links
             .retain(|l| has_repo(l.repo_id) && self.shares.contains(&l.share));
+        self.share_names.retain(|n| self.shares.contains(&n.share));
         self.workflows.retain(|w| has_repo(w.repo_id));
         self.issues.retain(|id| has_repo(*id));
         self.reports.retain(|report| {

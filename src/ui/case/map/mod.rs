@@ -10,8 +10,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    Bounds, Context, Div, Entity, ExternalPaths, Pixels, Point, Stateful, TitlebarOptions, Window,
-    WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, size,
+    App, Bounds, Context, Div, Entity, ExternalPaths, Pixels, Point, Stateful, TitlebarOptions,
+    Window, WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, size,
 };
 
 use super::drag::{Dragged, Item};
@@ -23,7 +23,7 @@ use crate::state::AppState;
 use crate::ui::knowledge::KnowledgeView;
 use crate::ui::theme;
 use crate::ui::widgets::{self, ask, link};
-use cards::{Card, map_box};
+use cards::{Card, NAMING_ERROR, NAMING_HEIGHT, SHARE_HEIGHT, map_box};
 use layout::{BOX_HEIGHT, COLUMN_GAP, Motion, Position};
 use scene::{FOLDER_HEIGHT, Scene};
 
@@ -53,6 +53,7 @@ impl CaseMap {
         cx.observe(&state.workspace, |_, _, cx| cx.notify())
             .detach();
         cx.observe(&state.github, |_, _, cx| cx.notify()).detach();
+        cx.observe(&forms, |_, _, cx| cx.notify()).detach();
         cx.observe(&state.launch, |_, _, cx| cx.notify()).detach();
         cx.observe(&state.claude_code, |_, _, cx| cx.notify())
             .detach();
@@ -374,6 +375,16 @@ impl CaseMap {
         surface
     }
 
+    /// 共有フォルダの箱の高さ。変数名を入力している間は高くする
+    fn share_height(&self, share: &str, cx: &App) -> f32 {
+        let naming = self.forms.read(cx).share_name().map(|form| form.read(cx));
+        match naming.filter(|form| form.share() == share) {
+            Some(form) if form.has_error() => NAMING_HEIGHT + NAMING_ERROR,
+            Some(_) => NAMING_HEIGHT,
+            None => SHARE_HEIGHT,
+        }
+    }
+
     fn add_share_boxes(
         &self,
         mut surface: Stateful<Div>,
@@ -382,6 +393,7 @@ impl CaseMap {
     ) -> Stateful<Div> {
         let map = &scene.map;
         let size = (map.column_width, BOX_HEIGHT);
+        let naming = self.forms.read(cx).share_name();
         if scene.detached {
             let card = Card::unneeded(
                 "原本とは切り離し済み",
@@ -394,7 +406,14 @@ impl CaseMap {
         }
         let workspace = self.state.workspace.read(cx);
         for (i, (share, position)) in scene.shares.iter().zip(&map.shares).enumerate() {
-            let card = self.share_card(i, scene.case.id, share, workspace.share_found(share));
+            let mut card = self.share_card(i, scene.case, share, workspace.share_found(share));
+            let size = (map.column_width, scene.share_heights[i]);
+            if let Some(form) = naming.filter(|form| form.read(cx).share() == share) {
+                (card.detail_links, card.links) = (Vec::new(), Vec::new());
+                // 文字を選ぶ操作が、箱をつかむ・押す操作にならないよう、ただの箱にする
+                surface = surface.child(map_box(position, size, card).child(form.clone()));
+                continue;
+            }
             let card = map_box(position, size, card);
             let item = Item::Share(share.clone());
             surface = surface.child(self.item_box(("map-share", i), card, item, cx));
@@ -416,6 +435,7 @@ impl Render for CaseMap {
             case,
             self.state.workspace.read(cx),
             self.state.github.read(cx),
+            |share| self.share_height(share, cx),
             window,
         );
         scene.move_boxes(&mut self.motion, window);

@@ -1,5 +1,6 @@
 //! 案件の全体。足す・外す・つなぐ・移すときの決まりを受け持つ。
 
+use super::case::ShareName;
 use super::{Case, Link, ProjectRef, RepoRef, RepoWorkflow, Report, ReportBasis, Usage, Workflow};
 
 /// 案件の全体
@@ -45,6 +46,7 @@ impl Cases {
             shares: Vec::new(),
             project_links: Vec::new(),
             share_links: Vec::new(),
+            share_names: Vec::new(),
             reports: Vec::new(),
             workflows: Vec::new(),
         });
@@ -207,6 +209,23 @@ impl Cases {
         Some(path.to_string())
     }
 
+    /// 共有フォルダに変数名を付ける（空なら外す）。付けられない名前なら何もしない
+    pub fn set_share_name(&mut self, id: u64, share: &str, name: &str) {
+        let Some(case) = self.get_mut(id) else {
+            return;
+        };
+        if !case.shares.iter().any(|s| s == share) || case.check_share_name(share, name).is_err() {
+            return;
+        }
+        case.share_names.retain(|n| n.share != share);
+        if !name.is_empty() {
+            case.share_names.push(ShareName {
+                share: share.into(),
+                name: name.into(),
+            });
+        }
+    }
+
     pub fn remove_share(&mut self, id: u64, path: &str) {
         if let Some(case) = self.get_mut(id) {
             case.shares.retain(|s| s != path);
@@ -280,6 +299,42 @@ pub mod tests {
         assert_eq!(cases.get(id).unwrap().shares.len(), 2);
         cases.remove_share(id, r"C:\共有\営業");
         assert_eq!(cases.get(id).unwrap().shares, [r"C:\共有\開発"]);
+    }
+
+    #[test]
+    fn share_names_are_unique_in_the_case_and_go_with_the_share() {
+        let mut cases = Cases::default();
+        let id = cases.add("A");
+        let (a, b) = (r"C:\共有\営業", r"C:\共有\開発");
+        cases.add_share(id, a);
+        cases.add_share(id, b);
+        let name = |cases: &Cases, share| {
+            let case = cases.get(id).unwrap();
+            case.share_name(share).map(str::to_string)
+        };
+
+        cases.set_share_name(id, a, "SALES_DOCS");
+        assert_eq!(name(&cases, a).as_deref(), Some("SALES_DOCS"));
+        // 自分の名前の書き直しはできる。ほかと重なるもの・使えない文字は断る
+        let case = cases.get(id).unwrap();
+        assert!(case.check_share_name(a, "sales_docs").is_ok());
+        let long = "A".repeat(65);
+        for bad in ["sales_docs", "1ST", "A-B", "A B", "営業", "A}", "Ａ", &long] {
+            assert!(case.check_share_name(b, bad).is_err(), "{bad}");
+        }
+        cases.set_share_name(id, b, "sales_docs");
+        assert_eq!(name(&cases, b), None);
+
+        cases.set_share_name(id, a, "");
+        assert_eq!(name(&cases, a), None);
+
+        // 外した共有フォルダの名前は残さず、ほかで使える
+        cases.set_share_name(id, a, "DOCS");
+        cases.remove_share(id, a);
+        cases.set_share_name(id, b, "DOCS");
+        assert_eq!(name(&cases, b).as_deref(), Some("DOCS"));
+        cases.set_share_name(id, a, "GONE");
+        assert_eq!(cases.get(id).unwrap().share_names.len(), 1);
     }
 
     #[test]

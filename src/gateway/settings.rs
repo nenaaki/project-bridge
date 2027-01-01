@@ -351,10 +351,15 @@ fn find_project<'a>(case: &'a Case, name: &str) -> Result<&'a ProjectRef, String
     }
 }
 
+/// 場所か、変数名から探す
 fn find_share<'a>(case: &'a Case, path: &str) -> Result<&'a String, String> {
     let mut shares = case.shares.iter();
     shares
-        .find(|s| s.to_lowercase() == path.trim().to_lowercase())
+        .find(|s| {
+            let name = case.share_name(s);
+            s.to_lowercase() == path.trim().to_lowercase()
+                || name.is_some_and(|name| name.eq_ignore_ascii_case(path.trim()))
+        })
         .ok_or_else(|| not_in_case("共有フォルダ", path))
 }
 
@@ -401,6 +406,19 @@ mod tests {
             assert_eq!(items.len(), lines.len());
             lines
         })
+    }
+
+    #[test]
+    fn finds_share_by_path_or_name() {
+        let mut cases = Cases::default();
+        let id = cases.add("販売システム");
+        cases.add_share(id, r"C:\共有");
+        cases.set_share_name(id, r"C:\共有", "DOCS_ROOT");
+        let case = cases.get(id).unwrap();
+        for name in [r"c:\共有", " docs_root "] {
+            assert_eq!(find_share(case, name).unwrap(), r"C:\共有");
+        }
+        assert!(find_share(case, "OTHER").is_err());
     }
 
     #[test]

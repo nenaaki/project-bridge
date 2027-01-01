@@ -9,6 +9,9 @@ use crate::cases::{RepoRef, ReportBasis};
 use crate::local::{self, Location};
 use crate::{backlog, github, knowledge};
 
+/// 共有フォルダに変数名があるときに添える、読み替え方
+const SHARE_NAME_NOTE: &str = "\n  「名前 = 場所」の名前は、利用者が付けた変数名。文書などに ${名前} とあれば、この場所に読み替える。環境変数には入っていないので、コマンドには実際の場所を書く。";
+
 /// つないだリポジトリの名前
 pub(super) fn names(repos: &[&RepoRef]) -> String {
     if repos.is_empty() {
@@ -79,10 +82,15 @@ impl CurrentProject {
             } else {
                 "この PC に見つからない"
             };
+            let name = self.case.share_name(share);
+            let name = name.map_or_else(String::new, |name| format!("{name} = "));
             text.push_str(&format!(
-                "\n共有フォルダ（原本の置き場所）: {share}（{state}、取り込むリポジトリ: {}）",
+                "\n共有フォルダ（原本の置き場所）: {name}{share}（{state}、取り込むリポジトリ: {}）",
                 names(&self.case.repos_of_share(share))
             ));
+        }
+        if !self.case.share_names.is_empty() {
+            text.push_str(SHARE_NAME_NOTE);
         }
         text
     }
@@ -205,6 +213,8 @@ mod tests {
         let id = cases.add("販売システム");
         cases.add_project(id, project("example.backlog.jp", "SHOP"));
         cases.add_share(id, r"C:\ない\共有");
+        cases.add_share(id, r"C:\ない\資料");
+        cases.set_share_name(id, r"C:\ない\資料", "DOCS_ROOT");
         cases.add_repo(id, repo(1, "example/app"));
         cases.link(
             id,
@@ -257,7 +267,9 @@ mod tests {
 同じ案件のリポジトリ: example/infra（この PC のフォルダは未設定）\n\
 \x20 作業報告のもとにするもの: 未設定\n\
 \x20 運用: PR を使う（既定） ／ マージ先: 既定のブランチ（既定） ／ マージの方法: 使えるもののうちマージコミットを優先（既定）\n\
-共有フォルダ（原本の置き場所）: C:\\ない\\共有（この PC に見つからない、取り込むリポジトリ: 指定なし）"
+共有フォルダ（原本の置き場所）: C:\\ない\\共有（この PC に見つからない、取り込むリポジトリ: 指定なし）
+共有フォルダ（原本の置き場所）: DOCS_ROOT = C:\\ない\\資料（この PC に見つからない、取り込むリポジトリ: 指定なし）
+  「名前 = 場所」の名前は、利用者が付けた変数名。文書などに ${名前} とあれば、この場所に読み替える。環境変数には入っていないので、コマンドには実際の場所を書く。"
         );
     }
 }

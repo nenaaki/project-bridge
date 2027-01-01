@@ -28,6 +28,7 @@ pub struct Scene<'a> {
     pub issue_repos: Vec<&'a RepoRef>,
     /// 出す共有フォルダ（切り離し済みなら空）
     pub shares: &'a [String],
+    pub share_heights: Vec<f32>,
     /// どのナレッジも、原本と切り離し済みか
     pub detached: bool,
     pub width: f32,
@@ -101,6 +102,7 @@ impl<'a> Scene<'a> {
         case: &'a Case,
         workspace: &Workspace,
         github: &GithubState,
+        share_height: impl Fn(&str) -> f32,
         window: &Window,
     ) -> Self {
         let repos: Vec<RepoView> = case
@@ -134,12 +136,13 @@ impl<'a> Scene<'a> {
             .collect();
         let folders = repos.iter().map(|r| r.locations.len());
         let repo_sizes: Vec<(usize, f32)> = folders.zip(repo_heights.iter().copied()).collect();
+        let share_heights: Vec<f32> = shares.iter().map(|s| share_height(s)).collect();
         let map = layout::layout(&layout::Input {
             width,
             projects: &task_heights,
             repos: &repo_sizes,
             folder_height: FOLDER_HEIGHT,
-            shares: shares.len(),
+            shares: &share_heights,
             project_links: &project_links,
             share_links: &share_links,
         });
@@ -152,6 +155,7 @@ impl<'a> Scene<'a> {
             width,
             task_heights,
             repo_heights,
+            share_heights,
             map,
         }
     }
