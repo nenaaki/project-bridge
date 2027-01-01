@@ -3659,6 +3659,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tray-icon",
+ "ultra-tree-view",
  "ureq",
  "url",
  "windows-sys 0.61.2",
@@ -4902,6 +4903,14 @@ dependencies = [
  "memoffset",
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ultra-tree-view"
+version = "0.1.0"
+source = "git+https://github.com/nenaaki/ultra-tree-view?tag=v0.1.0#b91fb119f74aeead5993d1084b1e0647e4c83ffa"
+dependencies = [
+ "gpui",
 ]
 
 [[package]]
