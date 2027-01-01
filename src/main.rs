@@ -7,6 +7,7 @@ mod claude;
 mod cli;
 mod gateway;
 mod github;
+mod hidden;
 mod icon;
 mod issue_text;
 mod knowledge;
@@ -27,7 +28,7 @@ use gpui::{
 };
 use gpui_platform::application;
 use project_bridge::instance::{self, Instance};
-use state::EditorProposed;
+use state::{EditorProposed, SettingsProposed};
 use tray::TrayCommand;
 use ui::MainView;
 
@@ -58,11 +59,18 @@ fn main() {
         let view = cx.new(MainView::new);
         let window = Rc::new(MainWindow::new(view.clone()));
 
-        // エディタの登録を頼まれたら、承認の欄を見せる
-        let launch = view.read(cx).launch().clone();
+        // エディタの登録や設定の変更を頼まれたら、承認の欄を見せる
+        let state = view.read(cx).state().clone();
         let asked = window.clone();
-        cx.subscribe(&launch, move |_, _: &EditorProposed, cx| asked.show(cx))
-            .detach();
+        cx.subscribe(&state.launch, move |_, _: &EditorProposed, cx| {
+            asked.show(cx)
+        })
+        .detach();
+        let asked = window.clone();
+        cx.subscribe(&state.settings, move |_, _: &SettingsProposed, cx| {
+            asked.show(cx)
+        })
+        .detach();
 
         if let Some(instance) = instance {
             show_when_started_again(instance, window.clone(), cx);
