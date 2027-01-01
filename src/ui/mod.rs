@@ -11,7 +11,7 @@ mod widgets;
 
 use gpui::{Context, Div, Entity, Window, div, prelude::*, rgb};
 
-use crate::state::{AppState, BacklogSpace, LaunchState};
+use crate::state::{AppState, BacklogSpace};
 use case::CaseView;
 use proposals::Proposals;
 use scroll::SharedWheel;
@@ -39,20 +39,21 @@ impl MainView {
             .detach();
         cx.observe(&state.github, |_, _, cx| cx.notify()).detach();
         cx.observe(&state.backlog, |_, _, cx| cx.notify()).detach();
-        // 頼まれた登録の欄を、出したり消したりする
+        // 頼まれたものを承認する欄を、出したり消したりする
         cx.observe(&state.launch, |_, _, cx| cx.notify()).detach();
+        cx.observe(&state.settings, |_, _, cx| cx.notify()).detach();
         Self {
             case: cx.new(|cx| CaseView::new(state.clone(), wheel.clone(), cx)),
             settings: cx.new(|cx| SettingsView::new(state.clone(), cx)),
-            proposals: cx.new(|cx| Proposals::new(state.launch.clone(), cx)),
+            proposals: cx.new(|cx| Proposals::new(state.clone(), cx)),
             show_settings: false,
             state,
             wheel,
         }
     }
 
-    pub fn launch(&self) -> &Entity<LaunchState> {
-        &self.state.launch
+    pub fn state(&self) -> &AppState {
+        &self.state
     }
 
     /// トレイアイコンのツールチップに出す一覧（Windows の上限 127 文字に収まる長さ）
@@ -131,7 +132,7 @@ impl Render for MainView {
             .bg(rgb(theme::BG))
             .text_color(rgb(theme::TEXT))
             .child(self.top_bar(cx));
-        let proposed = !self.state.launch.read(cx).proposals().is_empty();
+        let proposed = !self.proposals.read(cx).is_empty(cx);
         let root = root.children(proposed.then(|| self.proposals.clone()));
         if self.show_settings {
             root.child(self.settings.clone())

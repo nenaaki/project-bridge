@@ -10,6 +10,7 @@
 //! リポジトリの中には置かない。前の版の関連付け（`links.json`）は、最初に 1 回だけ案件に移す。
 
 mod case;
+mod change;
 mod collection;
 mod file;
 mod usage;
@@ -18,6 +19,7 @@ mod workflow;
 pub use case::{
     Case, Link, ProjectLink, ProjectRef, RepoRef, RepoWorkflow, Report, ReportBasis, ShareLink,
 };
+pub use change::{Answer, Change, Item, Outcome, Proposal, UsageEdit};
 pub use collection::Cases;
 pub use file::{load, load_or_migrate, save};
 pub use usage::{Audience, Purpose, Usage};

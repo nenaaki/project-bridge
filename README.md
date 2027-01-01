@@ -375,14 +375,33 @@ Claude Code に「project-bridge に、エディタの ○○ を登録して」
 | `github_issue` | Issue 1 件の詳細と、新しいコメント（最大 20 件）。公開リポジトリでは、書いた人が共同作業者と確かめられなければ、その旨を添える |
 | `editors` | 登録してあるエディタの名前とコマンド |
 | `register_editor` | エディタの登録を利用者に頼む（[上を参照](#エディタを登録する)） |
+| `propose_settings` | 案件の設定の変更を、まとめて利用者に頼む（[下を参照](#案件の設定を相談しながら決める)） |
+| `settings_proposal` | 最後に頼んだ設定の変更と、利用者の答え |
 
-- エディタの登録を頼む `register_editor` のほかは、読み取りだけです。`register_editor` も、利用者が画面で承認するまで何も変えません。いまの案件に入っていないプロジェクトの課題は渡しません。
+- `register_editor` と `propose_settings` のほかは、読み取りだけです。この 2 つも、利用者が画面で承認するまで何も変えません。いまの案件に入っていないプロジェクトの課題は渡しません。
 - 課題の一覧と詳細にも、そのプロジェクトの使い方を添えます。
 - 案件に Backlog のプロジェクトが複数あれば、全部の課題を渡します。一部が取れなければ、理由を添えてほかを返します。
 - project-bridge が動いていなければ、ツールが呼ばれたときに中継コマンドが起動します（会話を始めただけでは起動しません）。トレイの「終了」で終えたあとも、次にツールが呼ばれると起動します。起動できなければ、Claude Code にその旨が返ります。
 - git worktree のように登録していないフォルダでも、リモートの URL から対応するリポジトリを 1 つに決められれば使えます。
 - 課題やコメントの内容は、Claude に送られます。
 - 登録を消すときは `claude mcp remove --scope user project-bridge` を実行します。
+
+#### 案件の設定を相談しながら決める
+
+案件の作業場所で開いた Claude Code に、「この案件の設定を一緒に決めて」のように頼みます。相談がまとまると、変更の案がアプリのウィンドウに出ます。
+
+1. 変更前と変更後を見て、反映する項目を押して選びます。
+2. 「選んだものを反映」か「すべて断る」を押します。**押すまでは何も変わりません。** 頼んだ覚えのないものは断ってください。
+3. Claude Code に「反映した」と伝えると、結果を確かめて続きを相談できます。
+
+| 頼めるもの | 頼めないもの |
+|---|---|
+| つながり、作業報告のもと、ブランチと PR の運用、Backlog の用途・閲覧範囲・メモ | AI の書き込みの可否、API キーやログイン、案件を作る・名前を変える・消す、案件に足す・案件から外す |
+
+- 閲覧範囲と、いまの設定を外すものは、はじめは選ばれていません。よければ押して選びます。
+- 扱うのは、いま開いている案件に入っているものだけです。
+- 運用は、GitHub のルールに合うものだけを受け付けます。GitHub の設定は変えません。
+- 頼み直すと、同じ案件の前の案は置き換わります。アプリを終えると、承認を待っている案は消えます。
 
 仕組み：Claude Code が `project-bridge-mcp.exe` を起動し、それが常駐しているアプリに Windows の名前付きパイプで依頼します。パイプにつなげるのは、アプリを動かしている本人だけです。
 
@@ -507,13 +526,14 @@ src/
     backlog.rs     #   Backlog のスペースの登録と、プロジェクトの一覧
     knowledge.rs   #   ナレッジのつながり（図のウィンドウごと）
     launch.rs      #   作業場所での起動と、その設定
+    settings_requests.rs # AI から頼まれ、承認を待っている設定の変更案
     workspace.rs   #   案件と、作業場所・共有フォルダ（変えたらその場で保存する）
   ui/              # 画面。mod.rs は上の帯と画面の切り替え
     theme.rs       #   色
     widgets.rs     #   どの画面でも使う部品（ボタン・札など）
     text_input.rs  #   日本語（IME）を打てる 1 行の入力欄
     scroll.rs      #   ホイールで、画面全体と中の一覧のどちらを動かすかを決める
-    proposals.rs   #   AI から頼まれたエディタの登録を承認する欄
+    proposals/     #   AI から頼まれたものを承認する欄（エディタの登録 editors.rs・案件の設定 settings.rs）
     settings/      #   接続の設定（サービスごとの欄と、キーを貼る簡易の入力欄 plain_input.rs）
     knowledge/     #   ナレッジのつながりの図のウィンドウ（画面 mod.rs・組み立て diagram.rs）
     case/          #   案件の画面
@@ -521,12 +541,13 @@ src/
       forms/       #     開く欄（選ぶ・使い方・作業報告）。同時に開くのは 1 つだけ
       map/         #     つながりの図（箱 cards.rs・並べ方の計算 layout.rs・組み立て scene.rs・線とマウス surface.rs）
       rules.rs     #     ブランチと PR のルールと運用
-  gateway/         # ツールの依頼を受けて実行する（いまの案件 current.rs・状態の返事 report.rs・課題 tasks.rs・エディタの登録の依頼 editors.rs・登録コマンド relay.rs）
+  gateway/         # ツールの依頼を受けて実行する（いまの案件 current.rs・状態の返事 report.rs・課題 tasks.rs・エディタの登録の依頼 editors.rs・設定の変更の依頼 settings.rs・登録コマンド relay.rs）
   backlog/         # Backlog（通信 client.rs・スペースの登録 spaces.rs・トークン tokens.rs・資格情報マネージャー secrets.rs・OAuth oauth.rs・課題 issues.rs）
   github/          # GitHub（問い合わせ api.rs。GET と GraphQL の query だけ・ログイン auth.rs・Issue issues.rs・ルール rules.rs）
   claude/          # Claude Code の CLI（サブスクの確認 auth.rs・Windows と WSL ごとの確認 clients.rs）
-  cases/           # 案件（中身 case.rs・全体の決まり collection.rs・保存と移行 file.rs・使い方 usage.rs・PR の運用 workflow.rs）
+  cases/           # 案件（中身 case.rs・全体の決まり collection.rs・保存と移行 file.rs・使い方 usage.rs・PR の運用 workflow.rs・AI から頼まれる変更案 change.rs）
   local/           # ローカルリポジトリ（場所と git location.rs・WSL wsl.rs・状態 status.rs・リモートの見分け remotes.rs・関連付け registry.rs・落としたフォルダ dropped.rs）
+  hidden.rs        # AI から頼まれたものに入っていてはいけない、画面に出ない文字
   issue_text.rs    # 課題と Issue を文章にするときの共通の決まり
   knowledge/       # リポジトリのナレッジ（OKF）の事実を集める（数える mod.rs・ページのつながり links.rs。どちらも git で読むだけ）
   launch/          # 作業場所で Claude Code とエディタを起動する（エディタの登録とコマンドは editor.rs）

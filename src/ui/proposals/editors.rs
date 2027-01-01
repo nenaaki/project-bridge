@@ -1,17 +1,17 @@
-//! Claude Code から頼まれた、エディタの登録を承認する欄。どの画面でも一番上に出す。
+//! Claude Code から頼まれた、エディタの登録を承認する欄。
 
 use gpui::{App, ClickEvent, Context, Div, Entity, Window, div, prelude::*, rgb};
 
-use super::theme;
-use super::widgets::{ask, button, text};
 use crate::launch::Editor;
 use crate::state::LaunchState;
+use crate::ui::theme;
+use crate::ui::widgets::{ask, button, text};
 
-pub struct Proposals {
+pub struct EditorProposals {
     state: Entity<LaunchState>,
 }
 
-impl Proposals {
+impl EditorProposals {
     pub fn new(state: Entity<LaunchState>, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         Self { state }
@@ -83,7 +83,7 @@ fn commands(editor: &Editor, color: u32) -> Div {
     )
 }
 
-impl Render for Proposals {
+impl Render for EditorProposals {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.read(cx);
         let error = state.error().filter(|_| !state.proposals().is_empty());

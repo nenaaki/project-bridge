@@ -10,6 +10,7 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 
 use super::{CREATE_NO_WINDOW, existing, spawn};
+use crate::hidden::is_hidden;
 use crate::local::Location;
 
 /// 作業場所のパスに置き換わるもの
@@ -115,15 +116,6 @@ impl Editor {
         command.args(args);
         spawn(command, CREATE_NO_WINDOW, name)
     }
-}
-
-/// 画面に出ない文字と、並びを入れ替える文字。承認の画面で、コマンドを違うものに見せられる
-fn is_hidden(c: char) -> bool {
-    c.is_control()
-        || matches!(c,
-            '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
-            | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 fn check_command(command: &str, distro: bool) -> Result<(), String> {

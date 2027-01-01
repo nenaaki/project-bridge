@@ -27,6 +27,7 @@ x-project-sources: detached
 - [ナレッジのつながりを図で見せる](decisions/knowledge-map.md)
 - [作業場所から Claude Code とエディタを起動する](decisions/launch-tools.md)
 - [エディタはコマンドで登録し、AI の登録は利用者が承認する](decisions/editor-commands.md)
+- [案件の設定は AI と相談し、画面で承認して反映する](decisions/settings-proposals.md)
 - [Backlog の認証は OAuth 2.0 を加える](decisions/backlog-oauth.md)
 - [ローカルリポジトリと WSL の扱い](decisions/local-repos.md)
 - [まとめる単位は案件](decisions/case-as-unit.md)

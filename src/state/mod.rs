@@ -9,6 +9,7 @@ mod claude_code;
 mod github;
 mod knowledge;
 mod launch;
+mod settings_requests;
 mod workspace;
 
 use gpui::{App, Context, Entity, prelude::*};
@@ -19,8 +20,10 @@ pub use claude_code::ClaudeCodeState;
 pub use github::{Fact, GithubState, Login, RepoList};
 pub use knowledge::KnowledgeState;
 pub use launch::{EditorProposed, LaunchState};
+pub use settings_requests::{SettingsProposed, SettingsRequests};
 pub use workspace::{LocalInfo, Workspace};
 
+use crate::gateway::Requests;
 use github::GithubReady;
 use launch::Launched;
 use workspace::CaseChanged;
@@ -33,21 +36,26 @@ pub struct AppState {
     pub github: Entity<GithubState>,
     pub backlog: Entity<BacklogState>,
     pub launch: Entity<LaunchState>,
+    pub settings: Entity<SettingsRequests>,
     pub workspace: Entity<Workspace>,
 }
 
 impl AppState {
     /// 設定を読み、裏でそれぞれにアクセスできるかを確かめ始める
     pub fn new(cx: &mut App) -> Self {
-        // Claude Code から頼まれたエディタの登録を、待ち受けのスレッドから画面に渡す
-        let (proposed, proposals) = async_channel::unbounded();
+        // Claude Code から頼まれたものを、待ち受けのスレッドから画面に渡す
+        let (editors, asked_editors) = async_channel::unbounded();
+        let (settings, asked_settings) = async_channel::unbounded();
+        let requests = Requests { editors, settings };
+        let workspace = cx.new(Workspace::new);
         let state = Self {
             claude: cx.new(ClaudeState::new),
-            claude_code: cx.new(|cx| ClaudeCodeState::new(proposed, cx)),
+            claude_code: cx.new(|cx| ClaudeCodeState::new(requests, cx)),
             github: cx.new(GithubState::new),
             backlog: cx.new(BacklogState::new),
-            launch: cx.new(|cx| LaunchState::new(proposals, cx)),
-            workspace: cx.new(Workspace::new),
+            launch: cx.new(|cx| LaunchState::new(asked_editors, cx)),
+            settings: cx.new(|cx| SettingsRequests::new(workspace.clone(), asked_settings, cx)),
+            workspace,
         };
         // いまの案件が変わったときと、GitHub を使えるとわかったときに、案件に要るものを読む
         let github = state.github.clone();

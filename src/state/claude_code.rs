@@ -1,12 +1,11 @@
 //! Claude Code との連携（MCP）。接続の待ち受けと、この PC の Claude Code ごとの、使えるかの確認。
 
-use async_channel::Sender;
 use gpui::{ClipboardItem, Context};
 
 use super::run_in_background;
 use crate::claude::clients::{self, ClientStatus, Place};
-use crate::launch::Editor;
-use crate::{gateway, log};
+use crate::gateway::{self, Requests};
+use crate::log;
 
 pub struct ClaudeCodeState {
     /// 接続の待ち受け（Err は始められなかった理由）
@@ -18,9 +17,9 @@ pub struct ClaudeCodeState {
 }
 
 impl ClaudeCodeState {
-    pub fn new(proposals: Sender<Editor>, cx: &mut Context<Self>) -> Self {
+    pub fn new(requests: Requests, cx: &mut Context<Self>) -> Self {
         let mut state = Self {
-            listening: gateway::start(proposals).inspect_err(|e| log::error(e)),
+            listening: gateway::start(requests).inspect_err(|e| log::error(e)),
             note: None,
             clients: Vec::new(),
         };
