@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use gpui::Window;
 
-use super::cards::{BADGE_ROW, box_height, issue_badges, report_badges, usage_badges};
+use super::cards::{BADGE_ROW, LINK_ROW, box_height, issue_badges, report_badges, usage_badges};
 use super::layout::{self, BOX_HEIGHT, Curve, Map, Motion, Position};
 use crate::cases::{Case, Link, RepoRef};
 use crate::knowledge::Sources;
@@ -50,6 +50,8 @@ pub struct RepoView {
     pub repo: RepoRef,
     pub locations: Vec<Location>,
     pub detail: String,
+    /// ナレッジがあるときの、それを確かめた作業場所
+    pub knowledge: Option<Location>,
     /// ナレッジがあるときの、原本との接続
     sources: Option<Sources>,
 }
@@ -60,11 +62,14 @@ impl RepoView {
         let infos: Vec<Option<&LocalInfo>> =
             locations.iter().map(|l| workspace.local_info(l)).collect();
         // 作業場所のうち、最初にナレッジを確かめられたものを使う
-        let known = infos
+        let known = locations
             .iter()
-            .flatten()
-            .find_map(|info| info.knowledge.as_ref());
-        let (detail, sources) = match known {
+            .zip(&infos)
+            .find_map(|(place, info)| Some((place, info.as_ref()?.knowledge.as_ref()?)));
+        let knowledge = known
+            .filter(|(_, knowledge)| matches!(knowledge, Ok(Some(_))))
+            .map(|(place, _)| place.clone());
+        let (detail, sources) = match known.map(|(_, knowledge)| knowledge) {
             Some(Ok(Some(summary))) => {
                 let sources = match summary.sources {
                     Sources::Connected => "原本と接続中",
@@ -85,6 +90,7 @@ impl RepoView {
             repo: repo.clone(),
             locations,
             detail,
+            knowledge,
             sources,
         }
     }
@@ -121,7 +127,10 @@ impl<'a> Scene<'a> {
             .collect();
         let repo_heights: Vec<f32> = repos
             .iter()
-            .map(|r| box_height(&report_badges(case, r.repo.id), column_width))
+            .map(|r| {
+                let link = if r.knowledge.is_some() { LINK_ROW } else { 0. };
+                box_height(&report_badges(case, r.repo.id), column_width) + link
+            })
             .collect();
         let folders = repos.iter().map(|r| r.locations.len());
         let repo_sizes: Vec<(usize, f32)> = folders.zip(repo_heights.iter().copied()).collect();

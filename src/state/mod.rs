@@ -7,6 +7,7 @@ mod backlog;
 mod claude;
 mod claude_code;
 mod github;
+mod knowledge;
 mod workspace;
 
 use gpui::{App, Context, Entity, prelude::*};
@@ -15,6 +16,7 @@ pub use backlog::{Adding, BacklogEvent, BacklogSpace, BacklogState, ProjectList}
 pub use claude::ClaudeState;
 pub use claude_code::ClaudeCodeState;
 pub use github::{Fact, GithubState, Login, RepoList};
+pub use knowledge::KnowledgeState;
 pub use workspace::{LocalInfo, Workspace};
 
 use github::GithubReady;

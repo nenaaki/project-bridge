@@ -1,12 +1,17 @@
 //! リポジトリの中のナレッジ（OKF のバンドル）について、数えればわかる事実だけを集める。
 //!
 //! 中身の良し悪しや足りないものは判断しない。読むだけで、書き換えない。
-//! 対象は Git で管理している `.md` だけ。`git grep` 1 回で済ませるので、WSL のリポジトリでも速い。
+//! 対象は Git で管理している `.md` だけ。ファイルを 1 つずつ開かず `git grep` で読むので、WSL のリポジトリでも速い。
+
+mod links;
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use crate::local::Location;
+#[cfg(test)]
+pub use links::{LinkedPage, PageLink};
+pub use links::{Links, Place, read_links};
 
 /// 原本（共有フォルダの資料など）とつながっているかを宣言するキー。バンドルの `index.md` の frontmatter に書く
 const SOURCES_KEY: &str = "x-project-sources";
@@ -193,31 +198,36 @@ fn find_bundles(pages: &[Page]) -> Vec<Bundle> {
         })
         .collect();
 
+    let roots: Vec<String> = bundles.iter().map(|bundle| bundle.root.clone()).collect();
     for page in pages.iter().filter(|page| page.has_type) {
-        // 入れ子になっていたら、いちばん内側のバンドルのページとする
-        let owner = bundles
-            .iter_mut()
-            .filter_map(|bundle| {
-                let inner = if bundle.root.is_empty() {
-                    page.path.as_str()
-                } else {
-                    page.path.strip_prefix(&bundle.root)?.strip_prefix('/')?
-                };
-                Some((bundle, inner))
-            })
-            .max_by_key(|(bundle, _)| bundle.root.len());
-        let Some((bundle, inner)) = owner else {
-            continue;
-        };
-        let name = inner.rsplit('/').next().unwrap_or(inner);
-        // OKF では、予約された名前と . で始まる名前は、ページとして数えない
-        if matches!(name, "index.md" | "log.md") || inner.split('/').any(|s| s.starts_with('.')) {
-            continue;
+        if let Some((owner, inner)) = place_in(&roots, &page.path) {
+            let folder = inner.split_once('/').map_or("", |(folder, _)| folder);
+            *bundles[owner].pages.entry(folder.to_string()).or_default() += 1;
         }
-        let folder = inner.split_once('/').map_or("", |(folder, _)| folder);
-        *bundle.pages.entry(folder.to_string()).or_default() += 1;
     }
     bundles
+}
+
+/// ページの入るバンドルの番号と、その中での場所。ページとして数えないものは None
+fn place_in<'a>(roots: &[String], path: &'a str) -> Option<(usize, &'a str)> {
+    // 入れ子になっていたら、いちばん内側のバンドルのページとする
+    let (owner, inner) = roots
+        .iter()
+        .enumerate()
+        .filter_map(|(i, root)| {
+            let inner = if root.is_empty() {
+                path
+            } else {
+                path.strip_prefix(root.as_str())?.strip_prefix('/')?
+            };
+            Some((i, inner))
+        })
+        .max_by_key(|(i, _)| roots[*i].len())?;
+    let name = inner.rsplit('/').next().unwrap_or(inner);
+    // OKF では、予約された名前と . で始まる名前は、ページとして数えない
+    let skipped =
+        matches!(name, "index.md" | "log.md") || inner.split('/').any(|s| s.starts_with('.'));
+    (!skipped).then_some((owner, inner))
 }
 
 fn format_bundle(bundle: &Bundle, folder: &str, updated: &str) -> String {
