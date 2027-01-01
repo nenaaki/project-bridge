@@ -14,6 +14,7 @@ mod knowledge;
 mod launch;
 mod local;
 mod log;
+mod schedule;
 mod state;
 mod store;
 mod tray;

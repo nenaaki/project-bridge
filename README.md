@@ -58,6 +58,8 @@
   - ナレッジのページのつながりを、図で見られます（[下を参照](#ナレッジの図)）。
   - 作業場所の箱には、その場所（Windows か WSL のディストリビューション）の Claude Code から project-bridge を使えるかも出します。
   - 作業場所で、Claude Code やエディタ（VS Code・Zed のほか、コマンドで登録したもの）を起動できます（[下を参照](#作業場所から起動する)）。
+- **案件ごとに、決まった時刻にプロンプトを実行する**（[下を参照](#決まった時刻にプロンプトを実行する)）
+  - 作業場所で Claude Code を窓を出さずに実行し、結果を履歴に残します。
 - **Claude Code に、いまのプロジェクトの Backlog の課題を渡す（MCP）**
   - Claude Code を開いているフォルダから、対応する案件を自動で決めます（[下を参照](#claude-code-から使うmcp)）。
   - ポートは開きません。Backlog の認証情報も Claude Code には渡しません。
@@ -303,7 +305,23 @@ Backlog の箱の「使い方」を押すと、そのプロジェクトを何に
 - ターミナルは、Windows で既定にしているもので開きます。
 - デスクトップアプリで開くときは、短い間だけターミナルの窓が出ます。開けなかったときは窓が残り、理由が読めます。Claude Code の 2.1.285 以降が要ります。
 - 止まっている WSL は、ボタンを押すと起動します。
-- 起動したものは、このアプリを終えても残ります。指示文は渡さず、自動で起動することもありません。
+- 起動したものは、このアプリを終えても残ります。指示文は渡さず、自動で起動することもありません。決まった時刻に頼みたいことがあれば、[定時実行](#決まった時刻にプロンプトを実行する)を使います。
+
+#### 決まった時刻にプロンプトを実行する
+
+案件の画面の「定時実行」で「予定を追加」を押し、名前・プロンプト・作業場所・曜日・時刻を決めます。時刻になると、その作業場所で Claude Code を窓を出さずに実行します。予定の行を押すと、結果を履歴で読めます。
+
+> [!WARNING]
+> 実行中にできることは、その作業場所の Claude Code の設定に従います。設定で許可してある操作は、コマンドの実行や外部への書き込みも、確かめずに行います。許可していない操作は断り、履歴に書きます。課題や Issue を読ませるときは、他人の書いた文面に影響されることがあるので、許可する操作を絞ってください。
+
+- プロンプトは何行でも書けます。Enter で改行し、Ctrl+Enter か「決定」で保存します。
+- **project-bridge が動いている間だけ**実行します。動いていなかったときや、スリープなどで 10 分より遅れたときは実行せず、履歴に「実行せず」と残します。
+- 「今すぐ実行」で試せます。「実行を止める」で途中で止められます。
+- 1 つずつ順に実行し、1 時間を超えたら止めます。project-bridge を終えると、実行中のものも止まります。
+- WSL の作業場所では、WSL が止まっていると実行しません。予定で「止まっている WSL を起動する」を選ぶと、起動して実行します。
+- 履歴は予定ごとに新しい 20 件で、この PC の中にだけ保存します。会話の続きは、履歴に出る `claude --resume …` を作業場所で実行すると始められます。
+- Claude の使用量は、ふだんの Claude Code と同じように増えます。
+- 予定は、画面でだけ作れます。Claude Code から作ったり頼んだりはできません。
 
 #### エディタを登録する
 
@@ -505,6 +523,8 @@ Backlog の欄の上側に登録したスペースの一覧が、下側に追加
 | `cases.json` | 案件の名前、リポジトリ、Issue をタスク管理に使うリポジトリ、Backlog のプロジェクトとその使い方、共有フォルダの場所と、それぞれをつなぐ線、作業報告のもとにするもの、ブランチと PR の運用 |
 | `local_repos.json` | リポジトリの作業場所 |
 | `launch.json` | 作業場所から起動するもの（Claude Code の開き方と、登録したエディタ） |
+| `schedules.json` | 定時に実行するプロンプトの予定 |
+| `schedule_history.json` | 定時実行の履歴。Claude Code の答えが入るので、課題の内容を含むことがある |
 | `links.json` | 前の版の関連付け。`cases.json` に移したあとは使わない（消さずに残してある） |
 
 ## フォルダ構成
@@ -526,12 +546,13 @@ src/
     backlog.rs     #   Backlog のスペースの登録と、プロジェクトの一覧
     knowledge.rs   #   ナレッジのつながり（図のウィンドウごと）
     launch.rs      #   作業場所での起動と、その設定
+    schedules.rs   #   定時実行の予定・実行・履歴
     settings_requests.rs # AI から頼まれ、承認を待っている設定の変更案
     workspace.rs   #   案件と、作業場所・共有フォルダ（変えたらその場で保存する）
   ui/              # 画面。mod.rs は上の帯と画面の切り替え
     theme.rs       #   色
     widgets.rs     #   どの画面でも使う部品（ボタン・札など）
-    text_input.rs  #   日本語（IME）を打てる 1 行の入力欄
+    text_input.rs  #   日本語（IME）を打てる入力欄（1 行か、multiline で何行でも）
     scroll.rs      #   ホイールで、画面全体と中の一覧のどちらを動かすかを決める
     proposals/     #   AI から頼まれたものを承認する欄（エディタの登録 editors.rs・案件の設定 settings.rs）
     settings/      #   接続の設定（サービスごとの欄と、キーを貼る簡易の入力欄 plain_input.rs）
@@ -541,6 +562,7 @@ src/
       forms/       #     開く欄（選ぶ・使い方・作業報告）。同時に開くのは 1 つだけ
       map/         #     つながりの図（箱 cards.rs・並べ方の計算 layout.rs・組み立て scene.rs・線とマウス surface.rs）
       rules.rs     #     ブランチと PR のルールと運用
+      schedules/   #     定時実行の予定と履歴（足す・変える欄 form.rs）
   gateway/         # ツールの依頼を受けて実行する（いまの案件 current.rs・状態の返事 report.rs・課題 tasks.rs・エディタの登録の依頼 editors.rs・設定の変更の依頼 settings.rs・登録コマンド relay.rs）
   backlog/         # Backlog（通信 client.rs・スペースの登録 spaces.rs・トークン tokens.rs・資格情報マネージャー secrets.rs・OAuth oauth.rs・課題 issues.rs）
   github/          # GitHub（問い合わせ api.rs。GET と GraphQL の query だけ・ログイン auth.rs・Issue issues.rs・ルール rules.rs）
@@ -549,6 +571,7 @@ src/
   local/           # ローカルリポジトリ（場所と git location.rs・WSL wsl.rs・状態 status.rs・リモートの見分け remotes.rs・関連付け registry.rs・落としたフォルダ dropped.rs）
   hidden.rs        # AI から頼まれたものに入っていてはいけない、画面に出ない文字
   issue_text.rs    # 課題と Issue を文章にするときの共通の決まり
+  schedule/        # 定時に実行するプロンプト（予定 mod.rs・時刻の計算 clock.rs・実行 run.rs・履歴 history.rs）
   knowledge/       # リポジトリのナレッジ（OKF）の事実を集める（数える mod.rs・ページのつながり links.rs。どちらも git で読むだけ）
   launch/          # 作業場所で Claude Code とエディタを起動する（エディタの登録とコマンドは editor.rs）
   log.rs           # 起動・終了・エラーの記録（%APPDATA%\project-bridge\log.txt）

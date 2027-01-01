@@ -1,4 +1,4 @@
-//! 日本語を打てる 1 行の入力欄（案件の名前・一覧の絞り込みに使う）。
+//! 日本語を打てる入力欄（案件の名前・一覧の絞り込みなど）。`multiline` を付けると、折り返して何行でも打てる。
 //!
 //! 文字は IME を通して届くので、GPUI の `EntityInputHandler` で受ける
 //! （GPUI の examples/input.rs と同じ仕組み）。カーソルの移動や削除のキーは自分で処理する。
@@ -6,11 +6,11 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, GlobalElementId, InspectorElementId,
-    KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill,
-    point, prelude::*, px, relative, rgb, rgba, size,
+    App, AvailableSpace, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler,
+    Entity, EntityInputHandler, EventEmitter, FocusHandle, GlobalElementId, InspectorElementId,
+    KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Style,
+    TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, div, fill, point,
+    prelude::*, px, relative, rgb, rgba, size,
 };
 
 use super::theme;
@@ -122,25 +122,125 @@ fn one_line(text: &str) -> String {
         .collect()
 }
 
+/// 何行でも打てる欄の、改行と字下げを残す
+fn many_lines(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .chars()
+        .map(|c| match c {
+            '\n' => c,
+            '\r' => '\n',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect()
+}
+
+/// 何行でも打てる欄の、中身が少ないときの高さ（行）
+const MIN_ROWS: usize = 4;
+
 pub struct TextInput {
     focus: FocusHandle,
     placeholder: SharedString,
+    multiline: bool,
     text: Text,
-    line: Option<ShapedLine>,
-    bounds: Option<Bounds<Pixels>>,
+    shown: Option<Shown>,
+}
+
+/// 最後に描いたもの（マウスの位置や、変換の候補を出す位置を求めるのに使う）
+struct Shown {
+    content: String,
+    /// 改行で区切った行と、その始まりの位置。1 つの行が、折り返して何段かになることがある
+    lines: Vec<(usize, WrappedLine)>,
+    row: Pixels,
+    bounds: Bounds<Pixels>,
+}
+
+impl Shown {
+    fn new(content: String, lines: Vec<WrappedLine>, row: Pixels, bounds: Bounds<Pixels>) -> Self {
+        let mut start = 0;
+        let lines = lines.into_iter().map(|line| {
+            let at = start;
+            // 改行の 1 文字分を足す
+            start += line.len() + 1;
+            (at, line)
+        });
+        Self {
+            content,
+            lines: lines.collect(),
+            row,
+            bounds,
+        }
+    }
+
+    /// 行と、その上の端の位置
+    fn rows(&self) -> impl Iterator<Item = (usize, &WrappedLine, Pixels)> {
+        let mut top = px(0.);
+        self.lines.iter().map(move |(start, line)| {
+            let y = top;
+            top += line.size(self.row).height;
+            (*start, line, y)
+        })
+    }
+
+    /// 文字の位置の、左上からの座標
+    fn position(&self, offset: usize) -> Point<Pixels> {
+        let line = self
+            .rows()
+            .take_while(|(start, ..)| *start <= offset)
+            .last();
+        line.and_then(|(start, line, y)| {
+            let at = line.position_for_index(offset - start, self.row)?;
+            Some(point(at.x, at.y + y))
+        })
+        .unwrap_or_default()
+    }
+
+    /// 左上からの座標に、一番近い文字の位置
+    fn offset(&self, at: Point<Pixels>) -> usize {
+        let y = at.y.max(px(0.));
+        let line = self.rows().take_while(|(_, _, top)| *top <= y).last();
+        let offset = line.map_or(0, |(start, line, top)| {
+            // 一番下より下なら、最後の段とみなす
+            let last = line.size(self.row).height - self.row / 2.;
+            let at = point(at.x.max(px(0.)), (y - top).min(last));
+            let (Ok(i) | Err(i)) = line.closest_index_for_position(at, self.row);
+            start + i
+        });
+        offset.min(self.content.len())
+    }
 }
 
 impl EventEmitter<InputEvent> for TextInput {}
 
 impl TextInput {
-    pub fn new(placeholder: &'static str, cx: &mut Context<Self>) -> Self {
+    pub fn new(placeholder: &'static str, cx: &App) -> Self {
         Self {
             focus: cx.focus_handle(),
             placeholder: placeholder.into(),
+            multiline: false,
             text: Text::default(),
-            line: None,
-            bounds: None,
+            shown: None,
         }
+    }
+
+    /// 折り返して何行でも打てるようにする。Enter は改行になり、Ctrl+Enter で決める
+    pub fn multiline(mut self) -> Self {
+        self.multiline = true;
+        self
+    }
+
+    /// 1 段上か下の、同じくらいの横の位置
+    fn vertical(&self, offset: usize, rows: f32) -> usize {
+        let Some(shown) = self
+            .shown
+            .as_ref()
+            .filter(|s| s.content == self.text.content)
+        else {
+            return offset;
+        };
+        let mut at = shown.position(offset);
+        at.y += shown.row * (rows + 0.5);
+        if at.y < px(0.) { 0 } else { shown.offset(at) }
     }
 
     pub fn value(&self) -> &str {
@@ -175,7 +275,15 @@ impl TextInput {
         let selected = self.text.selected.clone();
         let all = 0..self.text.content.len();
         match (m.control, keystroke.key.as_str()) {
-            (false, "enter") => cx.emit(InputEvent::Submitted),
+            (false, "enter") if self.multiline => {
+                self.text.replace(None, "\n");
+                self.changed(window, cx);
+            }
+            (_, "enter") => cx.emit(InputEvent::Submitted),
+            (false, "up") if self.multiline => {
+                self.text.move_to(self.vertical(selected.start, -1.))
+            }
+            (false, "down") if self.multiline => self.text.move_to(self.vertical(selected.end, 1.)),
             (false, "escape") => cx.emit(InputEvent::Cancelled),
             (false, "backspace") => {
                 self.text.delete(Text::previous);
@@ -208,7 +316,12 @@ impl TextInput {
             }
             (true, "v") => {
                 if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.text.replace(None, &one_line(&pasted));
+                    let pasted = if self.multiline {
+                        many_lines(&pasted)
+                    } else {
+                        one_line(&pasted)
+                    };
+                    self.text.replace(None, &pasted);
                     self.changed(window, cx);
                 }
             }
@@ -227,12 +340,8 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
-        if let (Some(line), Some(bounds)) = (&self.line, &self.bounds) {
-            let offset = if self.text.content.is_empty() {
-                0
-            } else {
-                line.closest_index_for_x(event.position.x - bounds.left())
-            };
+        if let Some(shown) = &self.shown {
+            let offset = shown.offset(event.position - shown.bounds.origin);
             self.text.move_to(offset.min(self.text.content.len()));
             window.notify_text_selection_changed(&self.focus);
         }
@@ -305,15 +414,19 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let line = self.line.as_ref()?;
-        if line.text.as_ref() != self.text.content {
+        let shown = self.shown.as_ref()?;
+        if shown.content != self.text.content {
             return None;
         }
         let range = self.text.utf8_range(&range);
-        Some(Bounds::from_corners(
-            point(bounds.left() + line.x_for_index(range.start), bounds.top()),
-            point(bounds.left() + line.x_for_index(range.end), bounds.bottom()),
-        ))
+        let (start, end) = (shown.position(range.start), shown.position(range.end));
+        // 折り返しをまたぐときは、始まりの位置に出す
+        let width = if start.y == end.y {
+            end.x - start.x
+        } else {
+            px(0.)
+        };
+        Some(Bounds::new(bounds.origin + start, size(width, shown.row)))
     }
 
     fn character_index_for_point(
@@ -322,8 +435,8 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
-        let x = self.bounds?.localize(&position)?.x;
-        let offset = self.line.as_ref()?.closest_index_for_x(x);
+        let shown = self.shown.as_ref()?;
+        let offset = shown.offset(shown.bounds.localize(&position)?);
         let offset = offset.min(self.text.content.len());
         self.text
             .content
@@ -357,14 +470,65 @@ struct TextElement {
     input: Entity<TextInput>,
 }
 
-struct Prepared {
-    line: ShapedLine,
-    cursor: PaintQuad,
+impl TextInput {
+    /// 描く文字を並べる。`width` があれば、そこで折り返す
+    fn shape(&self, width: Option<Pixels>, window: &Window) -> Vec<WrappedLine> {
+        let text = &self.text;
+        let style = window.text_style();
+        let empty = text.content.is_empty();
+        let shown: SharedString = if empty {
+            self.placeholder.clone()
+        } else {
+            text.content.clone().into()
+        };
+        let marked = text.marked.clone().unwrap_or(0..0);
+        let mut ends = vec![
+            marked.start,
+            marked.end,
+            text.selected.start,
+            text.selected.end,
+            shown.len(),
+        ];
+        ends.sort_unstable();
+        let mut start = 0;
+        let mut runs = Vec::new();
+        for end in ends {
+            if end <= start {
+                continue;
+            }
+            let color = rgb(if empty { theme::MUTED } else { theme::TEXT }).into();
+            runs.push(TextRun {
+                len: end - start,
+                font: style.font(),
+                color,
+                background_color: text
+                    .selected
+                    .contains(&start)
+                    .then(|| rgba(0x00a8_fc50).into()),
+                // 変換中のところには下線を引く
+                underline: marked.contains(&start).then_some(UnderlineStyle {
+                    color: Some(color),
+                    thickness: px(1.),
+                    wavy: false,
+                }),
+                strikethrough: None,
+            });
+            start = end;
+        }
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        let width = width.filter(|_| self.multiline);
+        let lines = window
+            .text_system()
+            .shape_text(shown, font_size, &runs, width, None);
+        lines
+            .map(|lines| lines.into_iter().collect())
+            .unwrap_or_default()
+    }
 }
 
 impl Element for TextElement {
     type RequestLayoutState = ();
-    type PrepaintState = Option<Prepared>;
+    type PrepaintState = Option<Shown>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -383,8 +547,24 @@ impl Element for TextElement {
     ) -> (LayoutId, ()) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = window.line_height().into();
-        (window.request_layout(style, [], cx), ())
+        let row = window.line_height();
+        if !self.input.read(cx).multiline {
+            style.size.height = row.into();
+            return (window.request_layout(style, [], cx), ());
+        }
+        let input = self.input.clone();
+        let id = window.request_measured_layout(style, move |known, available, window, cx| {
+            let width = known.width.or(match available.width {
+                AvailableSpace::Definite(width) => Some(width),
+                _ => None,
+            });
+            let lines = input.read(cx).shape(width, window);
+            let height = lines
+                .iter()
+                .fold(px(0.), |height, line| height + line.size(row).height);
+            size(width.unwrap_or_default(), height.max(row * MIN_ROWS))
+        });
+        (id, ())
     }
 
     fn prepaint(
@@ -395,67 +575,11 @@ impl Element for TextElement {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> Option<Prepared> {
+    ) -> Option<Shown> {
         let input = self.input.read(cx);
-        let text = &input.text;
-        let style = window.text_style();
-        let empty = text.content.is_empty();
-        let shown: SharedString = if empty {
-            input.placeholder.clone()
-        } else {
-            text.content.clone().into()
-        };
-        let run = |len: usize, underline: bool| {
-            let color = rgb(if empty { theme::MUTED } else { theme::TEXT }).into();
-            TextRun {
-                len,
-                font: style.font(),
-                color,
-                background_color: None,
-                underline: underline.then_some(UnderlineStyle {
-                    color: Some(color),
-                    thickness: px(1.),
-                    wavy: false,
-                }),
-                strikethrough: None,
-            }
-        };
-        // 変換中のところには下線を引く
-        let marked = text.marked.clone().unwrap_or(0..0);
-        let runs: Vec<TextRun> = [
-            run(marked.start, false),
-            run(marked.len(), true),
-            run(shown.len() - marked.end, false),
-        ]
-        .into_iter()
-        .filter(|run| run.len > 0)
-        .collect();
-        let font_size = style.font_size.to_pixels(window.rem_size());
-        let line = window
-            .text_system()
-            .shape_line(shown, font_size, &runs, None);
-
-        let x = |offset: usize| {
-            bounds.left()
-                + if empty {
-                    px(0.)
-                } else {
-                    line.x_for_index(offset)
-                }
-        };
-        let (start, end) = (x(text.selected.start), x(text.selected.end));
-        let cursor = if text.selected.is_empty() {
-            fill(
-                Bounds::new(point(start, bounds.top()), size(px(2.), bounds.size.height)),
-                rgb(theme::TEXT),
-            )
-        } else {
-            fill(
-                Bounds::from_corners(point(start, bounds.top()), point(end, bounds.bottom())),
-                rgba(0x00a8_fc50),
-            )
-        };
-        Some(Prepared { line, cursor })
+        let lines = input.shape(Some(bounds.size.width), window);
+        let content = input.text.content.clone();
+        Some(Shown::new(content, lines, window.line_height(), bounds))
     }
 
     fn paint(
@@ -464,28 +588,32 @@ impl Element for TextElement {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
-        prepared: &mut Option<Prepared>,
+        prepared: &mut Option<Shown>,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let Some(Prepared { line, cursor }) = prepared.take() else {
+        let Some(shown) = prepared.take() else {
             return;
         };
-        let focus = self.input.read(cx).focus.clone();
+        let input = self.input.read(cx);
+        let (focus, selected) = (input.focus.clone(), input.text.selected.clone());
         window.handle_input(
             &focus,
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        if focus.is_focused(window) {
-            window.paint_quad(cursor);
+        for (_, line, top) in shown.rows() {
+            let origin = point(bounds.left(), bounds.top() + top);
+            let left = TextAlign::Left;
+            let _ = line.paint_background(origin, shown.row, left, None, window, cx);
+            let _ = line.paint(origin, shown.row, left, None, window, cx);
         }
-        let height = window.line_height();
-        let _ = line.paint(bounds.origin, height, TextAlign::Left, None, window, cx);
-        self.input.update(cx, |input, _| {
-            input.line = Some(line);
-            input.bounds = Some(bounds);
-        });
+        if focus.is_focused(window) && selected.is_empty() {
+            let at = bounds.origin + shown.position(selected.start);
+            let cursor = Bounds::new(at, size(px(2.), shown.row));
+            window.paint_quad(fill(cursor, rgb(theme::TEXT)));
+        }
+        self.input.update(cx, |input, _| input.shown = Some(shown));
     }
 }
 
@@ -549,5 +677,6 @@ mod tests {
     #[test]
     fn pastes_as_one_line() {
         assert_eq!(one_line(" 販売\nシステム\r\n"), "販売 システム");
+        assert_eq!(many_lines("販売\r\n  一覧\t\r\n"), "販売\n  一覧 \n");
     }
 }

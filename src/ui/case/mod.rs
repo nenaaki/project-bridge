@@ -4,6 +4,7 @@ mod drag;
 mod forms;
 mod map;
 mod rules;
+mod schedules;
 
 use gpui::{Context, Div, Entity, SharedString, Window, div, prelude::*, px, rgb};
 
@@ -16,12 +17,14 @@ use drag::{Dragged, Item};
 use forms::{CaseForms, OpenForm};
 use map::CaseMap;
 use rules::RulesPanel;
+use schedules::SchedulePanel;
 
 pub struct CaseView {
     state: AppState,
     forms: Entity<CaseForms>,
     map: Entity<CaseMap>,
     rules: Entity<RulesPanel>,
+    schedules: Entity<SchedulePanel>,
 }
 
 impl CaseView {
@@ -33,6 +36,7 @@ impl CaseView {
         Self {
             map: cx.new(|cx| CaseMap::new(state.clone(), forms.clone(), cx)),
             rules: cx.new(|cx| RulesPanel::new(state.clone(), cx)),
+            schedules: cx.new(|cx| SchedulePanel::new(state.clone(), cx)),
             forms,
             state,
         }
@@ -211,7 +215,8 @@ impl Render for CaseView {
                 .children(note)
                 .children(self.forms.read(cx).panel(cx))
                 .child(self.map.clone())
-                .children((!case.repos.is_empty()).then(|| self.rules.clone())),
+                .children((!case.repos.is_empty()).then(|| self.rules.clone()))
+                .child(self.schedules.clone()),
         )
     }
 }

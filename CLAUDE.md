@@ -31,7 +31,8 @@ Windows 用のデスクトップアプリ（Rust）。アプリの目的は、�
 - リポジトリごとに、ブランチと PR の運用（PR を使うか・マージ先・マージの方法）を、GitHub のルールが許す範囲から選べる（`cases/workflow.rs`・`Case::workflows`）。既定は PR とマージコミット。ルールに合わなくなっても勝手に変えず、合わないことを伝える
 - Windows と WSL のディストリビューションごとに、Claude Code から使えるか（登録とつながり）を「接続の設定」と、作業場所の箱のバッジに出す（`claude/clients.rs`）。登録は変えない
 - リポジトリの箱から、ナレッジのページのつながりの図を別のウィンドウで開ける（`ui/knowledge/`。表示は ultra-tree-view）。つながりの有無と本数だけを出し、直す候補などの評価や、独自の項目の意味の解釈はしない。つながりは、書いてある場所（本文か項目の名前）ごとに表示を切り替えられる
-- 作業場所の箱から、Claude Code（ターミナルかデスクトップアプリ）とエディタを起動する（`launch/`）。利用者が押したときだけ起動し、指示文は渡さない。自動での起動や、MCP のツールからの起動は作らない
+- 作業場所の箱から、Claude Code（ターミナルかデスクトップアプリ）とエディタを起動する（`launch/`）。利用者が押したときだけ起動し、指示文は渡さない。自動での起動や、MCP のツールからの起動は作らない（例外は、次の定時実行だけ）
+- 案件ごとに、定時に実行するプロンプトを登録できる（`schedule/`・`state/schedules.rs`）。時刻になると、作業場所で `claude -p` を窓を出さずに実行し、結果を履歴に残す。できることはその場所の Claude Code の設定に従い、確認が要る操作は断る。予定を作り、変えるのは利用者が画面で行ったときだけにし、MCP のツールから作る・頼む道や、課題・Issue をきっかけに動かす処理を作らない
 - エディタは、名前と Windows 用・WSL 用のコマンドで登録する（`launch/editor.rs`。VS Code と Zed は最初からあるもの）。シェルは通さない。AI は MCP の `register_editor` で登録を頼めるが、利用者が画面で承認するまで登録しない（`ui/proposals/editors.rs`）。承認を省く道を作らない
 - 認証で WebView は使わない。ブラウザが要るときは標準ブラウザを開く
 
@@ -41,7 +42,7 @@ Windows 用のデスクトップアプリ（Rust）。アプリの目的は、�
   - リポジトリ: https://github.com/zed-industries/gpui ／ ドキュメント: https://docs.rs/gpui ／ サイト: https://gpui.rs
 - 対象は Windows だけ。Linux 向けの既定の feature（`wayland`・`x11`）は要らないので、入れるときは `default-features = false` にして必要な feature（`font-kit`・`windows-manifest` など）だけ選ぶ
 - GPUI は版ごとに API が変わりやすい。書く前に、使っている版の docs.rs かリポジトリの examples で API を確かめる（記憶で書かない）。ソースは `~/.cargo/registry/src/*/gpui-0.3.0/` にある
-- 部品集（ボタン・入力欄など）が要るときの候補は `gpui-component`。入れるかは利用者と決める（いまは入れていない。日本語を打つ入力欄は `ui/text_input.rs`。接続の設定の入力欄は `ui/settings/plain_input.rs` の簡易版で、英数字・Backspace・Ctrl+V だけ）
+- 部品集（ボタン・入力欄など）が要るときの候補は `gpui-component`。入れるかは利用者と決める（いまは入れていない。日本語を打つ入力欄は `ui/text_input.rs`。何行も打つところは `multiline` にする。接続の設定の入力欄は `ui/settings/plain_input.rs` の簡易版で、英数字・Backspace・Ctrl+V だけ）
 - 細い箱の片側だけの `border_dashed` は描かれない。線は `canvas` と `PathBuilder` で描く（`ui/case/map/surface.rs` の `paint_curve`）
 - `can_drop` が false の要素に落とすと、ドラッグしていたものは消え、外側の要素にも届かない。`can_drop` は使わず、どの要素も受け取って、中で何をするかを決める（`ui/case/map/`）
 - GPUI は Windows では既定で「最後のウィンドウを閉じたら終了」する。トレイ常駐のため、トレイを出せたときは `QuitMode::Explicit` にしている
@@ -74,12 +75,13 @@ src/
     backlog.rs     #   Backlog のスペースの登録と、プロジェクトの一覧
     knowledge.rs   #   ナレッジのつながり（図のウィンドウごと）
     launch.rs      #   作業場所での起動と、その設定
+    schedules.rs   #   定時実行の予定・実行・履歴
     settings_requests.rs # AI から頼まれ、承認を待っている設定の変更案
     workspace.rs   #   案件と、作業場所・共有フォルダ（変えたらその場で保存する）
   ui/              # 画面。mod.rs は上の帯と画面の切り替え
     theme.rs       #   色
     widgets.rs     #   どの画面でも使う部品（ボタン・札など）
-    text_input.rs  #   日本語（IME）を打てる 1 行の入力欄
+    text_input.rs  #   日本語（IME）を打てる入力欄（1 行か、multiline で何行でも）
     scroll.rs      #   ホイールで、画面全体と中の一覧のどちらを動かすかを決める
     proposals/     #   AI から頼まれたものを承認する欄（エディタの登録 editors.rs・案件の設定 settings.rs）
     settings/      #   接続の設定（サービスごとの欄と、キーを貼る簡易の入力欄 plain_input.rs）
@@ -89,6 +91,7 @@ src/
       forms/       #     開く欄（選ぶ・使い方・作業報告）。同時に開くのは 1 つだけ
       map/         #     つながりの図（箱 cards.rs・並べ方の計算 layout.rs・組み立て scene.rs・線とマウス surface.rs）
       rules.rs     #     ブランチと PR のルールと運用
+      schedules/   #     定時実行の予定と履歴（足す・変える欄 form.rs）
   gateway/         # ツールの依頼を受けて実行する（いまの案件 current.rs・状態の返事 report.rs・課題 tasks.rs・エディタの登録の依頼 editors.rs・設定の変更の依頼 settings.rs・登録コマンド relay.rs）
   backlog/         # Backlog（通信 client.rs・スペースの登録 spaces.rs・トークン tokens.rs・資格情報マネージャー secrets.rs・OAuth oauth.rs・課題 issues.rs）
   github/          # GitHub（問い合わせ api.rs。GET と GraphQL の query だけ・ログイン auth.rs・Issue issues.rs・ルール rules.rs）
@@ -97,6 +100,7 @@ src/
   local/           # ローカルリポジトリ（場所と git location.rs・WSL wsl.rs・状態 status.rs・リモートの見分け remotes.rs・関連付け registry.rs・落としたフォルダ dropped.rs）
   hidden.rs        # AI から頼まれたものに入っていてはいけない、画面に出ない文字
   issue_text.rs    # 課題と Issue を文章にするときの共通の決まり
+  schedule/        # 定時に実行するプロンプト（予定 mod.rs・時刻の計算 clock.rs・実行 run.rs・履歴 history.rs）
   knowledge/       # リポジトリのナレッジ（OKF）の事実を集める（数える mod.rs・ページのつながり links.rs。どちらも git で読むだけ）
   launch/          # 作業場所で Claude Code とエディタを起動する（エディタの登録とコマンドは editor.rs）
   log.rs           # 起動・終了・エラーの記録（%APPDATA%\project-bridge\log.txt）
@@ -120,8 +124,8 @@ target/            # ビルド成果物（Git 管理外）
 - ツールを足すときは `mcp.rs` の `tools` と `gateway/mod.rs` の `handle` の両方に書く。いまの案件に入っているもの以外には触れさせない
 - アプリは、設定の保存先（`APPDATA`）ごとに 1 つだけ動く（`instance.rs`）。中継コマンドからの起動はエクスプローラーに頼み、直接起動しない（Claude のデスクトップアプリの中では、AppData の写しを読んでしまうため）
 - パイプのやり取りの形を変えたら `ipc.rs` の `VERSION` を上げる
-- WSL のリポジトリには WSL の中の git を使う（`local::Location`）。止まっている WSL を、利用者の操作なしに起動しない
-- WSL が要るテストは `#[ignore]` にする。`local/` を変えたら `cargo test -- --include-ignored` で動かす
+- WSL のリポジトリには WSL の中の git を使う（`local::Location`）。止まっている WSL を、利用者の操作なしに起動しない（定時実行は、予定ごとに許したときだけ）
+- WSL が要るテストは `#[ignore]` にする。`local/` か `schedule/run.rs` を変えたら `cargo test -- --include-ignored` で動かす
 - 案件のリポジトリ・プロジェクトは ID で持つ（名前は表示用の控え）。保存形式を変えるときは `cases/file.rs` の `FILE_VERSION` を上げる
 - 設定のファイルを読めなかったときは、上書きしないよう変更を断る（`refuse_when_broken`）
 - 画面を確かめるときは、`APPDATA` を設定のコピーに向けて起動し、本物の設定を変えない（`GH_CONFIG_DIR` は本物の `%APPDATA%\GitHub CLI` に向ける）
