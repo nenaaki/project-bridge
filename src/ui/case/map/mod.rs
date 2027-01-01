@@ -366,7 +366,7 @@ impl CaseMap {
                     location,
                     workspace.local_info(location),
                     self.client_badge(&Place::of(location), cx),
-                    self.state.launch.read(cx).editor(),
+                    self.state.launch.read(cx).editor_for(location),
                 );
                 surface = surface.child(map_box(position, (map.column_width, FOLDER_HEIGHT), card));
             }

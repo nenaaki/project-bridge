@@ -25,12 +25,13 @@ Windows 用のデスクトップアプリ（Rust）。アプリの目的は、�
 - リポジトリごとに、作業報告のもとにするもの（案件の Backlog のどれか、またはそのリポジトリの GitHub の Issue）を 1 つ決め、MCP の返事に添える（`Case::reports`。Backlog は線のあるものに限り、線を外すと設定も消える）。Issue は `github_issues` / `github_issue` で読む（タスク管理に入れたリポジトリだけ。書き込みはない）
 - 図の左の列は「タスク管理」で、Backlog のプロジェクトか、案件のリポジトリの GitHub の Issue を入れる（`Case::issues`）。作業報告のもとを Issue にしたものは必ずここに入り、外すと設定も消える。公開リポジトリの Issue は誰でも読めることを画面と MCP の返事に出す
 - リポジトリに、この PC の作業場所（ローカルリポジトリ。Windows・WSL。1 つのリポジトリに複数可）を登録し、ブランチや未コミットの変更を出す。git は読み取りだけに使う
-- Claude Code から MCP のツール（いまのプロジェクト・プロジェクトの状態・Backlog の課題と GitHub の Issue の一覧・詳細）を使えるようにする。いまは読み取りだけ
+- Claude Code から MCP のツール（いまのプロジェクト・プロジェクトの状態・Backlog の課題と GitHub の Issue の一覧・詳細）を使えるようにする。エディタの登録を頼むもののほかは、読み取りだけ
 - リポジトリごとに、GitHub のブランチと PR のルール（既定のマージ先・PR が必須か・必須のチェック・マージの方法など）を読み、案件の画面に折りたたんで出し、`project_status` でも返す
 - リポジトリごとに、ブランチと PR の運用（PR を使うか・マージ先・マージの方法）を、GitHub のルールが許す範囲から選べる（`cases/workflow.rs`・`Case::workflows`）。既定は PR とマージコミット。ルールに合わなくなっても勝手に変えず、合わないことを伝える
 - Windows と WSL のディストリビューションごとに、Claude Code から使えるか（登録とつながり）を「接続の設定」と、作業場所の箱のバッジに出す（`claude/clients.rs`）。登録は変えない
 - リポジトリの箱から、ナレッジのページのつながりの図を別のウィンドウで開ける（`ui/knowledge/`。表示は ultra-tree-view）。つながりの有無と本数だけを出し、直す候補などの評価や、独自の項目の意味の解釈はしない。つながりは、書いてある場所（本文か項目の名前）ごとに表示を切り替えられる
-- 作業場所の箱から、Claude Code（ターミナルかデスクトップアプリ）とエディタ（VS Code・Zed）を起動する（`launch.rs`）。利用者が押したときだけ起動し、指示文は渡さない。自動での起動や、MCP のツールからの起動は作らない
+- 作業場所の箱から、Claude Code（ターミナルかデスクトップアプリ）とエディタを起動する（`launch/`）。利用者が押したときだけ起動し、指示文は渡さない。自動での起動や、MCP のツールからの起動は作らない
+- エディタは、名前と Windows 用・WSL 用のコマンドで登録する（`launch/editor.rs`。VS Code と Zed は最初からあるもの）。シェルは通さない。AI は MCP の `register_editor` で登録を頼めるが、利用者が画面で承認するまで登録しない（`ui/proposals.rs`）。承認を省く道を作らない
 - 認証で WebView は使わない。ブラウザが要るときは標準ブラウザを開く
 
 ## GUI
@@ -78,6 +79,7 @@ src/
     widgets.rs     #   どの画面でも使う部品（ボタン・札など）
     text_input.rs  #   日本語（IME）を打てる 1 行の入力欄
     scroll.rs      #   ホイールで、画面全体と中の一覧のどちらを動かすかを決める
+    proposals.rs   #   AI から頼まれたエディタの登録を承認する欄
     settings/      #   接続の設定（サービスごとの欄と、キーを貼る簡易の入力欄 plain_input.rs）
     knowledge/     #   ナレッジのつながりの図のウィンドウ（画面 mod.rs・組み立て diagram.rs）
     case/          #   案件の画面
@@ -85,7 +87,7 @@ src/
       forms/       #     開く欄（選ぶ・使い方・作業報告）。同時に開くのは 1 つだけ
       map/         #     つながりの図（箱 cards.rs・並べ方の計算 layout.rs・組み立て scene.rs・線とマウス surface.rs）
       rules.rs     #     ブランチと PR のルールと運用
-  gateway/         # ツールの依頼を受けて実行する（いまの案件 current.rs・状態の返事 report.rs・課題 tasks.rs・登録コマンド relay.rs）
+  gateway/         # ツールの依頼を受けて実行する（いまの案件 current.rs・状態の返事 report.rs・課題 tasks.rs・エディタの登録の依頼 editors.rs・登録コマンド relay.rs）
   backlog/         # Backlog（通信 client.rs・スペースの登録 spaces.rs・トークン tokens.rs・資格情報マネージャー secrets.rs・OAuth oauth.rs・課題 issues.rs）
   github/          # GitHub（問い合わせ api.rs。GET と GraphQL の query だけ・ログイン auth.rs・Issue issues.rs・ルール rules.rs）
   claude/          # Claude Code の CLI（サブスクの確認 auth.rs・Windows と WSL ごとの確認 clients.rs）
@@ -93,7 +95,7 @@ src/
   local/           # ローカルリポジトリ（場所と git location.rs・WSL wsl.rs・状態 status.rs・リモートの見分け remotes.rs・関連付け registry.rs・落としたフォルダ dropped.rs）
   issue_text.rs    # 課題と Issue を文章にするときの共通の決まり
   knowledge/       # リポジトリのナレッジ（OKF）の事実を集める（数える mod.rs・ページのつながり links.rs。どちらも git で読むだけ）
-  launch.rs        # 作業場所で Claude Code とエディタを起動する
+  launch/          # 作業場所で Claude Code とエディタを起動する（エディタの登録とコマンドは editor.rs）
   log.rs           # 起動・終了・エラーの記録（%APPDATA%\project-bridge\log.txt）
   store.rs         # 設定ファイル（%APPDATA%\project-bridge）の読み書きの共通処理
   cli.rs           # 外部コマンドを、コンソール窓を出さずに呼ぶ共通処理

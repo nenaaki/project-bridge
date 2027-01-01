@@ -26,6 +26,7 @@ x-project-sources: detached
 - [原本との接続はプロジェクトの状態](decisions/project-sources.md)
 - [ナレッジのつながりを図で見せる](decisions/knowledge-map.md)
 - [作業場所から Claude Code とエディタを起動する](decisions/launch-tools.md)
+- [エディタはコマンドで登録し、AI の登録は利用者が承認する](decisions/editor-commands.md)
 - [Backlog の認証は OAuth 2.0 を加える](decisions/backlog-oauth.md)
 - [ローカルリポジトリと WSL の扱い](decisions/local-repos.md)
 - [まとめる単位は案件](decisions/case-as-unit.md)
