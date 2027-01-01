@@ -30,6 +30,7 @@ Windows 用のデスクトップアプリ（Rust）。アプリの目的は、�
 - リポジトリごとに、ブランチと PR の運用（PR を使うか・マージ先・マージの方法）を、GitHub のルールが許す範囲から選べる（`cases/workflow.rs`・`Case::workflows`）。既定は PR とマージコミット。ルールに合わなくなっても勝手に変えず、合わないことを伝える
 - Windows と WSL のディストリビューションごとに、Claude Code から使えるか（登録とつながり）を「接続の設定」と、作業場所の箱のバッジに出す（`claude/clients.rs`）。登録は変えない
 - リポジトリの箱から、ナレッジのページのつながりの図を別のウィンドウで開ける（`ui/knowledge/`。表示は ultra-tree-view）。つながりの有無と本数だけを出し、直す候補などの評価や、独自の項目の意味の解釈はしない。つながりは、書いてある場所（本文か項目の名前）ごとに表示を切り替えられる
+- 作業場所の箱から、Claude Code（ターミナルかデスクトップアプリ）とエディタ（VS Code・Zed）を起動する（`launch.rs`）。利用者が押したときだけ起動し、指示文は渡さない。自動での起動や、MCP のツールからの起動は作らない
 - 認証で WebView は使わない。ブラウザが要るときは標準ブラウザを開く
 
 ## GUI
@@ -70,6 +71,7 @@ src/
     github.rs      #   GitHub のログインと、読んだもの（リポジトリの一覧・ルール・Issue の数）
     backlog.rs     #   Backlog のスペースの登録と、プロジェクトの一覧
     knowledge.rs   #   ナレッジのつながり（図のウィンドウごと）
+    launch.rs      #   作業場所での起動と、その設定
     workspace.rs   #   案件と、作業場所・共有フォルダ（変えたらその場で保存する）
   ui/              # 画面。mod.rs は上の帯と画面の切り替え
     theme.rs       #   色
@@ -91,6 +93,7 @@ src/
   local/           # ローカルリポジトリ（場所と git location.rs・WSL wsl.rs・状態 status.rs・リモートの見分け remotes.rs・関連付け registry.rs・落としたフォルダ dropped.rs）
   issue_text.rs    # 課題と Issue を文章にするときの共通の決まり
   knowledge/       # リポジトリのナレッジ（OKF）の事実を集める（数える mod.rs・ページのつながり links.rs。どちらも git で読むだけ）
+  launch.rs        # 作業場所で Claude Code とエディタを起動する
   log.rs           # 起動・終了・エラーの記録（%APPDATA%\project-bridge\log.txt）
   store.rs         # 設定ファイル（%APPDATA%\project-bridge）の読み書きの共通処理
   cli.rs           # 外部コマンドを、コンソール窓を出さずに呼ぶ共通処理

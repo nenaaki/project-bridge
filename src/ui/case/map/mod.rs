@@ -53,6 +53,7 @@ impl CaseMap {
         cx.observe(&state.workspace, |_, _, cx| cx.notify())
             .detach();
         cx.observe(&state.github, |_, _, cx| cx.notify()).detach();
+        cx.observe(&state.launch, |_, _, cx| cx.notify()).detach();
         cx.observe(&state.claude_code, |_, _, cx| cx.notify())
             .detach();
         cx.subscribe(&forms, |map, _, event, cx| match event {
@@ -365,6 +366,7 @@ impl CaseMap {
                     location,
                     workspace.local_info(location),
                     self.client_badge(&Place::of(location), cx),
+                    self.state.launch.read(cx).editor(),
                 );
                 surface = surface.child(map_box(position, (map.column_width, FOLDER_HEIGHT), card));
             }

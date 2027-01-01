@@ -25,6 +25,7 @@ x-project-sources: detached
 - [評価せず、事実だけを渡す](decisions/facts-only.md)
 - [原本との接続はプロジェクトの状態](decisions/project-sources.md)
 - [ナレッジのつながりを図で見せる](decisions/knowledge-map.md)
+- [作業場所から Claude Code とエディタを起動する](decisions/launch-tools.md)
 - [Backlog の認証は OAuth 2.0 を加える](decisions/backlog-oauth.md)
 - [ローカルリポジトリと WSL の扱い](decisions/local-repos.md)
 - [まとめる単位は案件](decisions/case-as-unit.md)

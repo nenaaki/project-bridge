@@ -2,6 +2,7 @@
 
 mod backlog;
 mod claude_code;
+mod launch;
 mod plain_input;
 
 use gpui::{Context, Div, Entity, SharedString, Window, div, prelude::*, rgb};
@@ -11,11 +12,13 @@ use super::widgets::{ask, button};
 use crate::state::{AppState, Login};
 use backlog::BacklogSection;
 use claude_code::ClaudeCodeSection;
+use launch::LaunchSection;
 
 pub struct SettingsView {
     state: AppState,
     claude_code: Entity<ClaudeCodeSection>,
     backlog: Entity<BacklogSection>,
+    launch: Entity<LaunchSection>,
 }
 
 impl SettingsView {
@@ -23,6 +26,7 @@ impl SettingsView {
         Self {
             claude_code: cx.new(|_| ClaudeCodeSection::new(state.claude_code.clone())),
             backlog: cx.new(|cx| BacklogSection::new(state.backlog.clone(), cx)),
+            launch: cx.new(|cx| LaunchSection::new(state.launch.clone(), cx)),
             state,
         }
     }
@@ -79,6 +83,7 @@ impl Render for SettingsView {
             .child(self.claude_code.clone())
             .child(self.github_section(cx))
             .child(self.backlog.clone())
+            .child(self.launch.clone())
     }
 }
 
