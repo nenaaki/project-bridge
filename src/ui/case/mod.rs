@@ -29,7 +29,7 @@ pub struct CaseView {
 
 impl CaseView {
     pub fn new(state: AppState, wheel: SharedWheel, cx: &mut Context<Self>) -> Self {
-        let forms = cx.new(|_| CaseForms::new(state.clone(), wheel));
+        let forms = cx.new(|cx| CaseForms::new(state.clone(), wheel, cx));
         cx.observe(&state.workspace, |_, _, cx| cx.notify())
             .detach();
         cx.observe(&forms, |_, _, cx| cx.notify()).detach();

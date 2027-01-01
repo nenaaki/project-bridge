@@ -23,7 +23,7 @@ pub use knowledge::KnowledgeState;
 pub use launch::{EditorProposed, LaunchState};
 pub use schedules::ScheduleState;
 pub use settings_requests::{SettingsProposed, SettingsRequests};
-pub use workspace::{LocalInfo, Workspace};
+pub use workspace::{LocalInfo, ShareAdded, Workspace};
 
 use crate::gateway::Requests;
 use github::GithubReady;

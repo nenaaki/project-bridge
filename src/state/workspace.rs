@@ -14,6 +14,9 @@ use crate::local::{self, Folder, LocalRepos, LocalStatus, Location};
 /// いまの案件か、その中身が変わった
 pub struct CaseChanged;
 
+/// 共有フォルダを 1 つ、いまの案件に入れた（登録したときの書き方のパス）
+pub struct ShareAdded(pub String);
+
 /// 作業場所について確かめたこと
 pub struct LocalInfo {
     pub status: LocalStatus,
@@ -50,6 +53,7 @@ pub struct Workspace {
 }
 
 impl EventEmitter<CaseChanged> for Workspace {}
+impl EventEmitter<ShareAdded> for Workspace {}
 
 impl Workspace {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -254,21 +258,34 @@ impl Workspace {
             return;
         };
         Self::choose_folder("追加する", cx, move |state, folder, cx| {
-            state.put_share(id, &folder.to_string_lossy(), None, cx);
+            let added = state.put_share(id, &folder.to_string_lossy(), None, cx);
             state.check_shares(cx);
+            if let (Some(share), None) = (added, &state.note) {
+                cx.emit(ShareAdded(share));
+            }
         });
     }
 
     /// 共有フォルダを案件に入れ、`repo_id` があればつなぐ
-    fn put_share(&mut self, id: u64, path: &str, repo_id: Option<u64>, cx: &mut Context<Self>) {
+    /// 登録したときの書き方のパスを返す（断られたら None）
+    fn put_share(
+        &mut self,
+        id: u64,
+        path: &str,
+        repo_id: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let mut added = None;
         self.edit(
             |cases| {
-                if let (Some(share), Some(repo_id)) = (cases.add_share(id, path), repo_id) {
+                added = cases.add_share(id, path);
+                if let (Some(share), Some(repo_id)) = (added.clone(), repo_id) {
                     cases.link(id, Link::Share(ShareLink { share, repo_id }));
                 }
             },
             cx,
         );
+        added
     }
 
     /// 共有フォルダがあるかを確かめる（あるかどうかだけを見る）
@@ -353,17 +370,24 @@ impl Workspace {
             },
             move |state, results, cx| {
                 let mut errors = Vec::new();
+                let mut shares = Vec::new();
                 for result in results {
                     state.note = None;
                     match result {
                         Ok(Folder::Local(repo, location)) => state.link_local(repo, location, cx),
-                        Ok(Folder::Share(path)) => state.put_share(id, &path, share_target, cx),
+                        Ok(Folder::Share(path)) => {
+                            shares.extend(state.put_share(id, &path, share_target, cx))
+                        }
                         Err(e) => errors.push(e),
                     }
                     errors.extend(state.note.take());
                 }
                 state.check_shares(cx);
                 state.note = (!errors.is_empty()).then(|| errors.join("\n"));
+                // まとめて落としたときは、どれの名前かわからなくなるので、始めない
+                if let ([share], None) = (shares.as_slice(), &state.note) {
+                    cx.emit(ShareAdded(share.clone()));
+                }
             },
         );
     }

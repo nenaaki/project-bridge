@@ -1,8 +1,9 @@
-//! 案件の画面で開く欄（足すものを選ぶ・使い方・作業報告・名前・削除の確認）。
+//! 案件の画面で開く欄（足すものを選ぶ・使い方・作業報告・共有フォルダの変数名・名前・削除の確認）。
 //! 同時に開くのは 1 つだけ。
 
 mod picker;
 mod report;
+mod share_name;
 mod usage;
 
 use gpui::{
@@ -11,13 +12,14 @@ use gpui::{
 
 use super::drag::Item;
 use crate::cases::ProjectRef;
-use crate::state::AppState;
+use crate::state::{AppState, ShareAdded};
 use crate::ui::scroll::SharedWheel;
 use crate::ui::text_input::{InputEvent, TextInput};
 use crate::ui::theme;
 use picker::Picker;
 pub use picker::Picking;
 use report::ReportForm;
+use share_name::ShareNameForm;
 use usage::UsageForm;
 
 /// 開いている欄
@@ -26,6 +28,8 @@ pub enum OpenForm {
     Picking(Entity<Picker>),
     Usage(Entity<UsageForm>),
     Report(Entity<ReportForm>),
+    /// 共有フォルダの変数名。図の箱の中に出す
+    ShareName(Entity<ShareNameForm>),
     /// 案件の名前を変えている
     Renaming(Entity<TextInput>),
     /// 案件を消してよいかを確かめている
@@ -54,7 +58,19 @@ pub struct CaseForms {
 impl EventEmitter<FormsEvent> for CaseForms {}
 
 impl CaseForms {
-    pub fn new(state: AppState, wheel: SharedWheel) -> Self {
+    pub fn new(state: AppState, wheel: SharedWheel, cx: &mut Context<Self>) -> Self {
+        // フォルダを選んだ流れのまま、名前を付けられるようにする。ほかの欄を開いていたら、じゃましない
+        cx.subscribe(
+            &state.workspace,
+            |forms, workspace, added: &ShareAdded, cx| {
+                let case = workspace.read(cx).current_case();
+                let shown = case.is_some_and(|case| case.shares.contains(&added.0));
+                if shown && matches!(forms.open, OpenForm::None) {
+                    forms.start_share_name(&added.0, cx);
+                }
+            },
+        )
+        .detach();
         Self {
             state,
             wheel,
@@ -77,6 +93,14 @@ impl CaseForms {
             OpenForm::Report(form) if form.read(cx).is_in_case(cx) => {
                 Some(form.clone().into_any_element())
             }
+            _ => None,
+        }
+    }
+
+    /// 変数名を入力している共有フォルダの欄
+    pub fn share_name(&self) -> Option<&Entity<ShareNameForm>> {
+        match &self.open {
+            OpenForm::ShareName(form) => Some(form),
             _ => None,
         }
     }
@@ -141,6 +165,19 @@ impl CaseForms {
         let form = cx.new(|_| ReportForm::new(workspace, repo_id));
         let subscriptions = vec![Self::close_when_done(&form, cx)];
         self.set(OpenForm::Report(form), subscriptions, cx);
+    }
+
+    pub fn start_share_name(&mut self, share: &str, cx: &mut Context<Self>) {
+        self.close(cx);
+        let workspace = self.state.workspace.clone();
+        let wheel = self.wheel.clone();
+        let form = cx.new(|cx| ShareNameForm::new(workspace, share.into(), wheel, cx));
+        let subscriptions = vec![
+            Self::close_when_done(&form, cx),
+            // 箱の高さが変わるので、図も描き直す
+            cx.observe(&form, |_, _, cx| cx.notify()),
+        ];
+        self.set(OpenForm::ShareName(form), subscriptions, cx);
     }
 
     /// 案件の名前を変える。案件を足した直後にも使うので、保存できなかった注意は消さない

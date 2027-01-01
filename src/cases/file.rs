@@ -8,7 +8,7 @@ use super::{Case, Cases, ProjectRef, RepoRef};
 use crate::store;
 
 /// 保存ファイルの形の版（形を変えたら上げて、読むときに移し替える）
-const FILE_VERSION: u32 = 6;
+const FILE_VERSION: u32 = 7;
 
 const FILE_NAME: &str = "cases.json";
 
@@ -148,6 +148,7 @@ mod tests {
         cases.add_repo(id, repo(1));
         cases.add_project(id, project("a.backlog.jp", 10));
         cases.add_share(id, r"C:\共有");
+        cases.set_share_name(id, r"C:\共有", "DOCS_ROOT");
         cases.link(id, project_link(10, 1));
         let usage = Usage {
             purposes: vec![Purpose::Task, Purpose::Customer],
@@ -202,6 +203,15 @@ mod tests {
         .unwrap();
         let old = Cases::load_from(&path).unwrap().unwrap();
         assert_eq!(old.get(1).unwrap().issues, [2]);
+
+        // 変数名のない版は、付いていないものとして読む
+        fs::write(
+            &path,
+            r#"{"version":6,"cases":[{"id":1,"name":"A","shares":["C:\\s"]}]}"#,
+        )
+        .unwrap();
+        let old = Cases::load_from(&path).unwrap().unwrap();
+        assert_eq!(old.get(1).unwrap().share_name(r"C:\s"), None);
 
         fs::write(&path, r#"{"version":99,"cases":[]}"#).unwrap();
         assert!(Cases::load_from(&path).is_err());

@@ -26,6 +26,11 @@ const BADGE_GAP: f32 = 4.;
 pub const BADGE_ROW: f32 = 26.;
 /// 状態の下のボタン（`Card::detail_links`）の行の高さ
 pub const LINK_ROW: f32 = 18.;
+/// 共有フォルダの箱の高さ（変数名の行がある分、高くする）
+pub const SHARE_HEIGHT: f32 = BOX_HEIGHT + LINK_ROW;
+/// 変数名を入力している間の、共有フォルダの箱の高さと、断った理由を出すときに足す高さ
+pub const NAMING_HEIGHT: f32 = 128.;
+pub const NAMING_ERROR: f32 = 64.;
 
 /// バッジの文字と色
 pub type Badges = Vec<(SharedString, u32)>;
@@ -355,14 +360,20 @@ impl CaseMap {
         }
     }
 
-    pub fn share_card(&self, index: usize, case_id: u64, share: &str, found: Option<bool>) -> Card {
+    pub fn share_card(&self, index: usize, case: &Case, share: &str, found: Option<bool>) -> Card {
+        let forms = self.forms.clone();
+        let case_id = case.id;
         let workspace = &self.state.workspace;
         let (detail, detail_color) = match found {
             None => ("確認しています…", theme::MUTED),
             Some(true) => ("共有フォルダ ・ あり", theme::OK),
             Some(false) => ("共有フォルダ ・ この PC に見つかりません", theme::NOTICE),
         };
-        let (open, remove) = (share.to_string(), share.to_string());
+        let name = case.share_name(share).map_or_else(
+            || "＋ 変数名を付ける".to_string(),
+            |name| format!("変数名: {name}"),
+        );
+        let [open, remove, named] = [(); 3].map(|()| share.to_string());
         Card {
             title: share.to_string(),
             is_path: true,
@@ -370,7 +381,9 @@ impl CaseMap {
             detail_color,
             border: theme::PC,
             badges: Vec::new(),
-            detail_links: Vec::new(),
+            detail_links: vec![link(("share-name", index), name, move |_, _, cx| {
+                forms.update(cx, |forms, cx| forms.start_share_name(&named, cx))
+            })],
             links: vec![
                 link(("share-open", index), "開く", move |_, _, cx| {
                     cx.open_with_system(Path::new(&open))

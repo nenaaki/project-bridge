@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 pub const BOX_HEIGHT: f32 = 80.;
 /// 上下の箱の間
 const BOX_GAP: f32 = 12.;
-const ROW: f32 = BOX_HEIGHT + BOX_GAP;
 pub const COLUMN_GAP: f32 = 60.;
 /// 作業場所と共有フォルダの間に足す隙間
 const SHARE_GAP: f32 = 8.;
@@ -27,7 +26,8 @@ pub struct Input<'a> {
     pub repos: &'a [(usize, f32)],
     /// 作業場所の箱の高さ（未設定と出す箱は `BOX_HEIGHT`）
     pub folder_height: f32,
-    pub shares: usize,
+    /// 共有フォルダごとの箱の高さ
+    pub shares: &'a [f32],
     /// （プロジェクト, リポジトリ）
     pub project_links: &'a [(usize, usize)],
     /// （共有フォルダ, リポジトリ）
@@ -96,29 +96,32 @@ pub fn layout(input: &Input) -> Map {
     }
 
     // 共有フォルダは作業場所の下に、つないだリポジトリの順で並べる
-    let mut share_order: Vec<usize> = (0..input.shares).collect();
+    let mut share_order: Vec<usize> = (0..input.shares.len()).collect();
     sort_by_partners(&mut share_order, |share| {
         partners(input.share_links, share, |(s, r)| (s, repos[r].y))
     });
-    let mut shares = vec![Position::default(); input.shares.max(1)];
+    let mut shares = vec![Position::default(); input.shares.len().max(1)];
     let placeholder = [0];
     let share_order: &[usize] = if share_order.is_empty() {
         &placeholder
     } else {
         &share_order
     };
-    for (row, &share) in share_order.iter().enumerate() {
+    let share_height = |share: usize| input.shares.get(share).unwrap_or(&BOX_HEIGHT);
+    let mut share_y = share_top;
+    for &share in share_order {
         shares[share] = Position {
             x: column(2),
-            y: share_top + row as f32 * ROW,
+            y: share_y,
         };
+        share_y += share_height(share) + BOX_GAP;
     }
 
     let height = projects
         .iter()
         .enumerate()
         .map(|(i, b)| b.y + input.projects.get(i).unwrap_or(&BOX_HEIGHT))
-        .chain(shares.iter().map(|b| b.y + BOX_HEIGHT))
+        .chain([share_y - BOX_GAP])
         .chain([y - BOX_GAP])
         .fold(0., f32::max);
     Map {
@@ -353,6 +356,8 @@ impl Motion {
 mod tests {
     use super::*;
 
+    const ROW: f32 = BOX_HEIGHT + BOX_GAP;
+
     fn map(
         projects: usize,
         repos: &[usize],
@@ -366,7 +371,7 @@ mod tests {
             repos: &repos,
             folder_height: BOX_HEIGHT,
             projects: &vec![BOX_HEIGHT; projects],
-            shares,
+            shares: &vec![BOX_HEIGHT; shares],
             project_links,
             share_links,
         })
@@ -385,13 +390,28 @@ mod tests {
     }
 
     #[test]
+    fn tall_shares_push_the_next_down() {
+        let map = layout(&Input {
+            width: 900.,
+            projects: &[],
+            repos: &[],
+            folder_height: BOX_HEIGHT,
+            shares: &[150., BOX_HEIGHT],
+            project_links: &[],
+            share_links: &[],
+        });
+        assert_eq!(map.shares[1].y, 150. + BOX_GAP);
+        assert_eq!(map.height, 150. + BOX_GAP + BOX_HEIGHT);
+    }
+
+    #[test]
     fn tall_projects_push_the_next_down() {
         let map = layout(&Input {
             width: 900.,
             projects: &[150., BOX_HEIGHT],
             repos: &[],
             folder_height: BOX_HEIGHT,
-            shares: 0,
+            shares: &[],
             project_links: &[],
             share_links: &[],
         });
@@ -417,7 +437,7 @@ mod tests {
             projects: &[],
             repos: &[(1, 150.), (2, 150.), (0, BOX_HEIGHT)],
             folder_height: 100.,
-            shares: 0,
+            shares: &[],
             project_links: &[],
             share_links: &[],
         });
