@@ -14,6 +14,8 @@ status: stable
 | `%APPDATA%\project-bridge\cases.json` | 案件（いまの版は 6） |
 | `%APPDATA%\project-bridge\local_repos.json` | リポジトリの作業場所（いまの版は 1） |
 | `%APPDATA%\project-bridge\launch.json` | [作業場所から起動するもの](../decisions/launch-tools.md)と、[登録したエディタ](../decisions/editor-commands.md)（いまの版は 2） |
+| `%APPDATA%\project-bridge\schedules.json` | [定時に実行するプロンプト](../decisions/scheduled-prompts.md)の予定（いまの版は 1） |
+| `%APPDATA%\project-bridge\schedule_history.json` | 定時実行の履歴。予定ごとに新しい 20 件（いまの版は 1） |
 | `%APPDATA%\project-bridge\links.json` | 前の版の関連付け。最初に 1 回だけ読み、消さない |
 | `%APPDATA%\project-bridge\log.txt` | 起動・終了・エラーの記録。256 KB を超えたら、次の起動で `log.old.txt` に移す |
 | Windows の資格情報マネージャー | Backlog の認証情報（[Backlog との通信](backlog-access.md)） |

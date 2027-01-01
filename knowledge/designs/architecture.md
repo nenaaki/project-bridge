@@ -18,6 +18,7 @@ project-bridge.exe … タスクトレイに常駐するアプリ
    ├─ Backlog API … ureq（https）
    ├─ GitHub …… gh を呼ぶ
    ├─ Claude の確認 … claude を呼ぶ
+   ├─ 定時実行 … claude -p を呼ぶ（アプリが終わると一緒に終わる）
    └─ ローカルリポジトリ … git を呼ぶ（WSL の中は wsl 越し）
 ```
 
@@ -32,6 +33,7 @@ project-bridge.exe … タスクトレイに常駐するアプリ
 | ツールの実行 | `gateway/`（いまの案件を決め、返事を作る）、`knowledge/`、`issue_text.rs` |
 | サービスごとの通信と認証 | `claude/`、`github/`（問い合わせは `api.rs` に集め、読むだけ）、`backlog/` |
 | 案件のデータ | `cases/`、`local/`（作業場所）、`store.rs` |
+| 定時実行 | `schedule/`（予定・時刻の計算・実行・履歴） |
 | アプリの状態 | `state/`（接続と案件ごとに 1 つの型） |
 | 画面 | `main.rs`、`tray.rs`、`ui/`（接続の設定 `settings/`、案件 `case/`、ナレッジの図 `knowledge/`） |
 | 外部コマンドの呼び出し | `cli.rs` |
@@ -44,6 +46,7 @@ project-bridge.exe … タスクトレイに常駐するアプリ
 
 - 画面とトレイは、同じメインスレッドで動く。トレイの操作は、非同期チャネルで画面側に渡す
 - 通信と外部コマンドは、`state/mod.rs` の `run_in_background` で裏のスレッドに回す
+- 定時実行は長くかかるので、専用のスレッドで待つ
 - ツールの依頼は、画面とは別のスレッドで受け、1 件ごとにスレッドを分ける。設定は依頼のたびにファイルから読むので、画面での変更がすぐ反映される
 
 ## 外部コマンド

@@ -9,6 +9,7 @@ mod claude_code;
 mod github;
 mod knowledge;
 mod launch;
+mod schedules;
 mod settings_requests;
 mod workspace;
 
@@ -20,6 +21,7 @@ pub use claude_code::ClaudeCodeState;
 pub use github::{Fact, GithubState, Login, RepoList};
 pub use knowledge::KnowledgeState;
 pub use launch::{EditorProposed, LaunchState};
+pub use schedules::ScheduleState;
 pub use settings_requests::{SettingsProposed, SettingsRequests};
 pub use workspace::{LocalInfo, Workspace};
 
@@ -36,6 +38,7 @@ pub struct AppState {
     pub github: Entity<GithubState>,
     pub backlog: Entity<BacklogState>,
     pub launch: Entity<LaunchState>,
+    pub schedules: Entity<ScheduleState>,
     pub settings: Entity<SettingsRequests>,
     pub workspace: Entity<Workspace>,
 }
@@ -54,6 +57,7 @@ impl AppState {
             github: cx.new(GithubState::new),
             backlog: cx.new(BacklogState::new),
             launch: cx.new(|cx| LaunchState::new(asked_editors, cx)),
+            schedules: cx.new(|cx| ScheduleState::new(workspace.clone(), cx)),
             settings: cx.new(|cx| SettingsRequests::new(workspace.clone(), asked_settings, cx)),
             workspace,
         };

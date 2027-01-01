@@ -1,6 +1,7 @@
 //! 作業場所で、Claude Code とエディタを起動する。
 //!
-//! 起動するのは、利用者がボタンを押したときだけ。指示文は渡さず、起動したあとのことには関わらない。
+//! 起動するのは、利用者がボタンを押したときだけ。指示文は渡さず、起動したあとのことには関わらない
+//! （決まった時刻にプロンプトを実行するのは、別の仕組みの `schedule`）。
 
 mod editor;
 
@@ -165,12 +166,8 @@ pub fn open_claude(location: &Location, claude_in: ClaudeIn) -> Result<(), Strin
             command.args(["-d", distro, "--cd", path, "--exec", "sh", "-c", WSL_SCRIPT]);
             return spawn(command, CREATE_NEW_CONSOLE, "WSL");
         }
-        Location::Windows { path } => existing(path)?,
+        Location::Windows { path } => claude_folder(path)?,
     };
-    // cmd は、ネットワークのフォルダでは始められず、黙って別のフォルダで始めてしまう
-    if path.starts_with(r"\\") {
-        return Err("ネットワーク上のフォルダでは、Claude Code を始められません".into());
-    }
     let run = match claude_in {
         // 終えても窓を残し、エラーを読めるようにする
         ClaudeIn::Terminal => ["/k", "claude"],
@@ -181,6 +178,16 @@ pub fn open_claude(location: &Location, claude_in: ClaudeIn) -> Result<(), Strin
     let mut command = Command::new("cmd.exe");
     command.args(run).current_dir(path);
     spawn(command, CREATE_NEW_CONSOLE, "ターミナル")
+}
+
+/// Windows の Claude Code を始められるフォルダかを確かめる
+pub fn claude_folder(path: &str) -> Result<&str, String> {
+    let path = existing(path)?;
+    // cmd は、ネットワークのフォルダでは始められず、黙って別のフォルダで始めてしまう
+    if path.starts_with(r"\\") {
+        return Err("ネットワーク上のフォルダでは、Claude Code を始められません".into());
+    }
+    Ok(path)
 }
 
 /// フォルダがあることを確かめる。ないまま開くと、エディタは空の画面を出し、理由がわからない

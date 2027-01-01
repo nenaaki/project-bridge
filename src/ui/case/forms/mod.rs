@@ -184,9 +184,17 @@ impl CaseForms {
 
     pub fn delete_case(&mut self, cx: &mut Context<Self>) {
         self.close(cx);
-        self.state
-            .workspace
-            .update(cx, |workspace, cx| workspace.remove_case(cx));
+        let workspace = &self.state.workspace;
+        let id = workspace.read(cx).current_case().map(|case| case.id);
+        workspace.update(cx, |workspace, cx| workspace.remove_case(cx));
+        // 断られて残ったときは、予定も残す
+        if let Some(id) = id
+            && self.state.workspace.read(cx).cases().get(id).is_none()
+        {
+            self.state
+                .schedules
+                .update(cx, |schedules, cx| schedules.remove_case(id, cx));
+        }
     }
 }
 
