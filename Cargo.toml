@@ -32,6 +32,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_IO",
     "Win32_System_Pipes",
     "Win32_System_SystemInformation",
+    # アプリを 1 つだけ動かすための、名前付きのイベント
+    "Win32_System_Threading",
     # トレイのアイコンの大きさを調べる
     "Win32_UI_WindowsAndMessaging",
 ] }

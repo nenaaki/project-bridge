@@ -16,7 +16,7 @@ mod store;
 mod tray;
 mod ui;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
@@ -24,18 +24,37 @@ use gpui::{
     prelude::*, px, size,
 };
 use gpui_platform::application;
+use project_bridge::instance::{self, Instance};
 use tray::TrayCommand;
 use ui::MainView;
 
 fn main() {
-    application().run(|cx: &mut App| {
+    let background = instance::started_in_background();
+    // 2 つ動くと、案件の設定を互いに古い内容で上書きしてしまうので、2 つ目は始めない。
+    // 利用者が起動したのなら、動いているほうのウィンドウを出す
+    let instance = match Instance::claim(!background) {
+        Ok(Some(instance)) => Some(instance),
+        Ok(None) => return,
+        Err(e) => {
+            eprintln!("二重起動を確かめられません: {e}");
+            None
+        }
+    };
+
+    application().run(move |cx: &mut App| {
         // 画面の状態はウィンドウとは別に持ち続ける（ウィンドウを閉じてもトレイに常駐し、
         // 開き直したときに同じ状態を出すため）。起動時の確認もここで始まる
         let view = cx.new(MainView::new);
-        let window: Rc<RefCell<Option<WindowHandle<MainView>>>> = Rc::default();
+        let window = Rc::new(MainWindow::new(view.clone()));
+
+        if let Some(instance) = instance {
+            show_when_started_again(instance, window.clone(), cx);
+        }
 
         // タスクトレイに常駐する。ウィンドウを閉じてもアプリは終えず、トレイの「終了」で終える
-        match tray::install(&view.read(cx).tray_tooltip(cx)) {
+        let tray = tray::install(&view.read(cx).tray_tooltip(cx));
+        let in_tray = tray.is_ok();
+        match tray {
             Ok((tray_icon, commands)) => {
                 // GPUI は Windows では最後のウィンドウを閉じると終わるので、トレイの「終了」でだけ終えるようにする
                 cx.set_quit_mode(QuitMode::Explicit);
@@ -46,12 +65,11 @@ fn main() {
                 })
                 .detach();
 
-                let view = view.clone();
                 let window = window.clone();
                 cx.spawn(async move |cx| {
                     while let Ok(command) = commands.recv().await {
                         cx.update(|cx| match command {
-                            TrayCommand::ShowWindow => show_window(&view, &window, cx),
+                            TrayCommand::ShowWindow => window.show(cx),
                             TrayCommand::Quit => cx.quit(),
                         });
                     }
@@ -64,44 +82,80 @@ fn main() {
             }
         }
 
-        show_window(&view, &window, cx);
+        // Claude Code のために起動されたときは、作業のじゃまをしないようトレイにだけ入る
+        if !background || !in_tray {
+            window.show(cx);
+        }
     });
 }
 
-/// ウィンドウを出す。開いていれば前に出し、閉じていれば開き直す
-fn show_window(
-    view: &Entity<MainView>,
-    window: &Rc<RefCell<Option<WindowHandle<MainView>>>>,
-    cx: &mut App,
-) {
-    let opened = *window.borrow();
-    if let Some(handle) = opened
-        && handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-    {
-        cx.activate(true);
-        return;
-    }
-
-    let bounds = Bounds::centered(None, size(px(960.), px(760.)), cx);
-    let view = view.clone();
-    let task = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("project-bridge".into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
-        move |_, _| view,
-    );
-    let window = window.clone();
-    cx.spawn(async move |_| match task.await {
-        Ok(handle) => *window.borrow_mut() = Some(handle),
-        Err(e) => eprintln!("ウィンドウを開けません: {e}"),
+/// もう 1 つ起動されたら、代わりにこちらのウィンドウを出す
+fn show_when_started_again(instance: Instance, window: Rc<MainWindow>, cx: &mut App) {
+    let (tx, rx) = async_channel::unbounded();
+    std::thread::spawn(move || while instance.wait() && tx.send_blocking(()).is_ok() {});
+    cx.spawn(async move |cx| {
+        while rx.recv().await.is_ok() {
+            cx.update(|cx| window.show(cx));
+        }
     })
     .detach();
-    cx.activate(true);
+}
+
+/// ただ 1 つのウィンドウ。閉じても中身（`view`）は残る
+struct MainWindow {
+    view: Entity<MainView>,
+    handle: RefCell<Option<WindowHandle<MainView>>>,
+    /// 開いている途中か（続けて頼まれても、2 つ開かないように）
+    opening: Cell<bool>,
+}
+
+impl MainWindow {
+    fn new(view: Entity<MainView>) -> Self {
+        Self {
+            view,
+            handle: RefCell::default(),
+            opening: Cell::new(false),
+        }
+    }
+
+    /// ウィンドウを出す。開いていれば前に出し、閉じていれば開き直す
+    fn show(self: &Rc<Self>, cx: &mut App) {
+        if self.opening.get() {
+            return;
+        }
+        let opened = *self.handle.borrow();
+        if let Some(handle) = opened
+            && handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+        {
+            cx.activate(true);
+            return;
+        }
+
+        self.opening.set(true);
+        let bounds = Bounds::centered(None, size(px(960.), px(760.)), cx);
+        let view = self.view.clone();
+        let task = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("project-bridge".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            move |_, _| view,
+        );
+        let window = self.clone();
+        cx.spawn(async move |_| {
+            match task.await {
+                Ok(handle) => *window.handle.borrow_mut() = Some(handle),
+                Err(e) => eprintln!("ウィンドウを開けません: {e}"),
+            }
+            window.opening.set(false);
+        })
+        .detach();
+        cx.activate(true);
+    }
 }

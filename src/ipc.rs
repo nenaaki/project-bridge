@@ -10,9 +10,10 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::ptr::null_mut;
 use std::time::{Duration, Instant};
 
+use crate::wide;
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{
-    ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE, LocalFree,
+    ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -23,13 +24,15 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
 };
 
 /// やり取りの形の版（変えたら上げる。パイプの名前に入るので、版の違う相手とはつながらない）
 const VERSION: u32 = 1;
 /// 1 つの依頼・応答の大きさの上限
 const MESSAGE_LIMIT: u64 = 4 * 1024 * 1024;
+/// 起動したアプリにつながるまで待つ時間の上限
+const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// ツールの実行の依頼
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49,10 +52,6 @@ pub fn pipe_name() -> String {
     // パイプの名前に \ は使えない
     let user = format!("{}-{}", user("USERDOMAIN"), user("USERNAME")).replace('\\', "_");
     format!(r"\\.\pipe\project-bridge-v{VERSION}-{user}")
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(Some(0)).collect()
 }
 
 /// パイプの口を 1 つ作る
@@ -175,19 +174,48 @@ fn write_message(pipe: &mut File, message: &impl Serialize) -> io::Result<()> {
     pipe.write_all(&line)
 }
 
-/// 中継コマンド側: 常駐アプリに実行を頼み、結果を待つ
-pub fn call(name: &str, request: &Request) -> Response {
-    let mut pipe = connect(name).map_err(|e| {
-        if e.kind() == io::ErrorKind::NotFound {
-            "project-bridge が起動していません。利用者に、project-bridge を起動するよう伝えてください"
-                .to_string()
-        } else {
-            format!("project-bridge につながりません（{e}）")
+/// 中継コマンド側: 常駐アプリに実行を頼み、結果を待つ。
+/// 動いていなければ `start` で起動し、つながるまで待つ。`start` の戻り値は、それまで持っておく
+pub fn call<T>(
+    name: &str,
+    request: &Request,
+    start: impl FnOnce() -> Result<T, String>,
+) -> Response {
+    let mut pipe = match connect(name) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let _starting = start().map_err(|e| {
+                format!("project-bridge が動いておらず、起動もできません（{e}）。利用者に、project-bridge を起動するよう伝えてください")
+            })?;
+            connect_started(name).map_err(|e| {
+                format!("project-bridge を起動しましたが、つながりません（{e}）。利用者に、project-bridge の画面を確かめるよう伝えてください")
+            })
         }
-    })?;
+        result => result.map_err(|e| format!("project-bridge につながりません（{e}）")),
+    }?;
     write_message(&mut pipe, request)
         .and_then(|()| read_message::<Response>(&pipe))
         .unwrap_or_else(|e| Err(format!("project-bridge から応答がありません（{e}）")))
+}
+
+/// 常駐アプリが待ち受けているか（つながずに確かめる）
+pub fn is_listening(name: &str) -> bool {
+    let name = wide(name);
+    // SAFETY: name は NUL で終わる UTF-16。待つのは 1 ミリ秒だけ
+    let free = unsafe { WaitNamedPipeW(name.as_ptr(), 1) } != 0;
+    free || io::Error::last_os_error().raw_os_error() != Some(ERROR_FILE_NOT_FOUND as i32)
+}
+
+/// 起動し始めたアプリが待ち受けるのを待って、つなぐ
+fn connect_started(name: &str) -> io::Result<File> {
+    let deadline = Instant::now() + START_TIMEOUT;
+    loop {
+        match connect(name) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
 }
 
 fn connect(name: &str) -> io::Result<File> {
@@ -223,31 +251,40 @@ mod tests {
             arguments: serde_json::json!({"語": "値\n2 行目"}),
             folder: r"C:\作業 1".into(),
         };
-        assert!(
-            call(&name, &request("a"))
-                .unwrap_err()
-                .contains("起動していません")
-        );
+        let failed = call(&name, &request("a"), || Err::<(), _>("ない".into())).unwrap_err();
+        assert!(failed.contains("起動もできません（ない）"));
+        assert!(!is_listening(&name));
 
-        let listener = Listener::bind(&name).unwrap();
+        // 動いていなければ起動し、遅れて待ち受けを始めても、つながるまで待つ
+        let start = || {
+            let name = name.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                Listener::bind(&name).unwrap().run(|r| {
+                    if r.tool == "bad" {
+                        Err("だめ".into())
+                    } else {
+                        Ok(format!("{}:{}:{}", r.tool, r.arguments["語"], r.folder))
+                    }
+                })
+            });
+            Ok(())
+        };
+        assert!(call(&name, &request("a"), start).is_ok());
+
+        // 動いていれば、起動しない
+        assert!(is_listening(&name));
+        let running =
+            || -> Result<(), String> { panic!("動いているのに起動しようとした") };
         // 2 つ目のアプリは待ち受けられない
         assert!(Listener::bind(&name).is_err());
-        std::thread::spawn(move || {
-            listener.run(|r| {
-                if r.tool == "bad" {
-                    Err("だめ".into())
-                } else {
-                    Ok(format!("{}:{}:{}", r.tool, r.arguments["語"], r.folder))
-                }
-            })
-        });
-        assert_eq!(call(&name, &request("bad")), Err("だめ".into()));
+        assert_eq!(call(&name, &request("bad"), running), Err("だめ".into()));
 
         // 同時に呼んでも、それぞれの答えが返る
         let threads: Vec<_> = (0..16)
             .map(|i| {
                 let (name, request) = (name.clone(), request(&format!("t{i}")));
-                std::thread::spawn(move || (i, call(&name, &request)))
+                std::thread::spawn(move || (i, call(&name, &request, running)))
             })
             .collect();
         for thread in threads {

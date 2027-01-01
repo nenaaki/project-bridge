@@ -20,6 +20,7 @@ x-project-sources: detached
 ## 何をどう決めたか
 
 - [ポートを開かない MCP ゲートウェイ](decisions/mcp-gateway.md)
+- [アプリは 1 つだけ動かし、要るときに自動で起動する](decisions/auto-start.md)
 - [ふだん使う版をビルドの場所と分けて置く](decisions/installed-copy.md)
 - [評価せず、事実だけを渡す](decisions/facts-only.md)
 - [原本との接続はプロジェクトの状態](decisions/project-sources.md)

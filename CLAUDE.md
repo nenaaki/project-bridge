@@ -59,6 +59,7 @@ src/
   lib.rs           # アプリと中継コマンドの共通部分（ipc・mcp）
   ipc.rs           # アプリと中継コマンドのやり取り（名前付きパイプ）
   mcp.rs           # MCP のやり取り（標準入出力）とツールの一覧
+  instance.rs      # アプリを 1 つだけ動かす決まりと、中継コマンドからの起動
   bin/project-bridge-mcp.rs  # 中継コマンド（Claude Code が起動する）
   main.rs          # 入口。トレイとウィンドウの開閉だけ
   tray.rs          # タスクトレイのアイコンとメニュー
@@ -107,6 +108,7 @@ target/            # ビルド成果物（Git 管理外）
 - 秘密情報でない設定（関連付けなど）は `%APPDATA%\project-bridge\` に JSON で保存する。テストは一時フォルダに書き、`cases::load` / `cases::load_or_migrate` / `cases::save`・`local::load` / `local::save`（本物の保存先）は使わない
 - MCP のためにポートを開かない。中継コマンドは MCP のやり取りだけを受け持ち、認証情報やツールの中身は持たせない（`gateway/` に置く）
 - ツールを足すときは `mcp.rs` の `tools` と `gateway/mod.rs` の `handle` の両方に書く。いまの案件に入っているもの以外には触れさせない
+- アプリは、設定の保存先（`APPDATA`）ごとに 1 つだけ動く（`instance.rs`）。中継コマンドからの起動はエクスプローラーに頼み、直接起動しない（Claude のデスクトップアプリの中では、AppData の写しを読んでしまうため）
 - パイプのやり取りの形を変えたら `ipc.rs` の `VERSION` を上げる
 - WSL のリポジトリには WSL の中の git を使う（`local::Location`）。止まっている WSL を、利用者の操作なしに起動しない
 - WSL が要るテストは `#[ignore]` にする。`local/` を変えたら `cargo test -- --include-ignored` で動かす
