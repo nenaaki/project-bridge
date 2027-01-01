@@ -69,6 +69,9 @@ impl MainView {
             self.state
                 .claude_code
                 .update(cx, |claude_code, cx| claude_code.check_all(cx));
+            self.state
+                .launch
+                .update(cx, |launch, cx| launch.find_editors(cx));
         }
         cx.notify();
     }

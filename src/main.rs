@@ -10,6 +10,7 @@ mod github;
 mod icon;
 mod issue_text;
 mod knowledge;
+mod launch;
 mod local;
 mod log;
 mod state;

@@ -10,6 +10,7 @@ use super::scene::RepoView;
 use crate::cases::{Audience, Case, ProjectRef, RepoRef, ReportBasis, Usage};
 use crate::claude::clients::Place;
 use crate::github::issues::IssueFacts;
+use crate::launch::Editor;
 use crate::local::{LocalStatus, Location};
 use crate::state::{Fact, LocalInfo};
 use crate::ui::theme;
@@ -23,7 +24,7 @@ const BADGE_ASCII: f32 = 8.;
 const BADGE_PADDING: f32 = 18.;
 const BADGE_GAP: f32 = 4.;
 pub const BADGE_ROW: f32 = 26.;
-/// 状態の下のボタン（`Card::detail_link`）の行の高さ
+/// 状態の下のボタン（`Card::detail_links`）の行の高さ
 pub const LINK_ROW: f32 = 18.;
 
 /// バッジの文字と色
@@ -40,7 +41,7 @@ pub struct Card {
     /// 文字と色
     pub badges: Badges,
     /// 状態のすぐ下の行に出すボタン（ほかのボタンと並べると、狭い幅で切れるもの）
-    pub detail_link: Option<Stateful<Div>>,
+    pub detail_links: Vec<Stateful<Div>>,
     pub links: Vec<Stateful<Div>>,
 }
 
@@ -54,7 +55,7 @@ impl Card {
             detail_color: theme::NOTICE,
             border: theme::NOTICE,
             badges: Vec::new(),
-            detail_link: None,
+            detail_links: Vec::new(),
             links: vec![action],
         }
     }
@@ -68,7 +69,7 @@ impl Card {
             detail_color: theme::MUTED,
             border: theme::PANEL,
             badges: Vec::new(),
-            detail_link: None,
+            detail_links: Vec::new(),
             links: Vec::new(),
         }
     }
@@ -167,7 +168,7 @@ impl CaseMap {
             detail_color,
             badges: issue_badges(known.and_then(|facts| facts.as_ref().ok())),
             border: theme::GITHUB,
-            detail_link: None,
+            detail_links: Vec::new(),
             links: vec![
                 link(("issues-open", index), "開く", move |_, _, cx| {
                     cx.open_url(&url)
@@ -195,7 +196,7 @@ impl CaseMap {
             detail_color: theme::MUTED,
             badges: usage_badges(&project.usage),
             border: theme::BACKLOG,
-            detail_link: None,
+            detail_links: Vec::new(),
             links: vec![
                 link(("project-open", index), "開く", move |_, _, cx| {
                     cx.open_url(&url)
@@ -271,7 +272,7 @@ impl CaseMap {
             detail_color: theme::MUTED,
             border: theme::GITHUB,
             badges: report_badges(case, repo_id),
-            detail_link: knowledge,
+            detail_links: knowledge.into_iter().collect(),
             links,
         }
     }
@@ -282,6 +283,7 @@ impl CaseMap {
         location: &Location,
         info: Option<&LocalInfo>,
         client: (SharedString, u32),
+        editor: Option<Editor>,
     ) -> Card {
         let state = self.state.clone();
         let workspace = &self.state.workspace;
@@ -305,6 +307,27 @@ impl CaseMap {
         };
         let link_id = |name: &str| SharedString::from(format!("folder-{name}-{id}"));
         let (open, recheck, remove) = (location.clone(), location.clone(), location.clone());
+        let (claude_at, editor_at) = (location.clone(), location.clone());
+        let editor = editor.map(|editor| {
+            let label = match editor {
+                Editor::VsCode => "VS Code で開く",
+                Editor::Zed => "Zed で開く",
+            };
+            link(
+                link_id("editor"),
+                label,
+                ask(&state.launch, move |launch, cx| {
+                    launch.open_editor(editor_at.clone(), cx)
+                }),
+            )
+        });
+        let claude = link(
+            link_id("claude"),
+            "Claude Code で開く",
+            ask(&state.launch, move |launch, cx| {
+                launch.open_claude(claude_at.clone(), cx)
+            }),
+        );
         Card {
             title,
             is_path: true,
@@ -312,9 +335,9 @@ impl CaseMap {
             detail_color,
             border: theme::PC,
             badges: vec![client],
-            detail_link: None,
+            detail_links: std::iter::once(claude).chain(editor).collect(),
             links: vec![
-                link(link_id("open"), "開く", move |_, _, cx| {
+                link(link_id("open"), "フォルダ", move |_, _, cx| {
                     cx.open_with_system(&open.windows_path())
                 }),
                 link(link_id("recheck"), "再確認", move |_, _, cx| {
@@ -351,7 +374,7 @@ impl CaseMap {
             detail_color,
             border: theme::PC,
             badges: Vec::new(),
-            detail_link: None,
+            detail_links: Vec::new(),
             links: vec![
                 link(("share-open", index), "開く", move |_, _, cx| {
                     cx.open_with_system(Path::new(&open))
@@ -423,7 +446,9 @@ pub fn map_box(position: &Position, (width, height): (f32, f32), card: Card) -> 
                 .text_color(rgb(card.detail_color))
                 .child(SharedString::from(card.detail)),
         )
-        .children(card.detail_link.map(|link| div().flex().child(link)))
+        .when(!card.detail_links.is_empty(), |card_box| {
+            card_box.child(div().flex().gap_3().children(card.detail_links))
+        })
         .children(badges)
         .child(links)
 }

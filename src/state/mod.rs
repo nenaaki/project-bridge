@@ -8,6 +8,7 @@ mod claude;
 mod claude_code;
 mod github;
 mod knowledge;
+mod launch;
 mod workspace;
 
 use gpui::{App, Context, Entity, prelude::*};
@@ -17,9 +18,11 @@ pub use claude::ClaudeState;
 pub use claude_code::ClaudeCodeState;
 pub use github::{Fact, GithubState, Login, RepoList};
 pub use knowledge::KnowledgeState;
+pub use launch::LaunchState;
 pub use workspace::{LocalInfo, Workspace};
 
 use github::GithubReady;
+use launch::Launched;
 use workspace::CaseChanged;
 
 /// アプリの状態の一式。中身は共有しているので、画面ごとに複製して持つ
@@ -29,6 +32,7 @@ pub struct AppState {
     pub claude_code: Entity<ClaudeCodeState>,
     pub github: Entity<GithubState>,
     pub backlog: Entity<BacklogState>,
+    pub launch: Entity<LaunchState>,
     pub workspace: Entity<Workspace>,
 }
 
@@ -40,6 +44,7 @@ impl AppState {
             claude_code: cx.new(ClaudeCodeState::new),
             github: cx.new(GithubState::new),
             backlog: cx.new(BacklogState::new),
+            launch: cx.new(LaunchState::new),
             workspace: cx.new(Workspace::new),
         };
         // いまの案件が変わったときと、GitHub を使えるとわかったときに、案件に要るものを読む
@@ -51,6 +56,13 @@ impl AppState {
         let workspace = state.workspace.clone();
         cx.subscribe(&state.github, move |github, _: &GithubReady, cx| {
             load_case_facts(&github, &workspace, cx)
+        })
+        .detach();
+        // 起動できなかった理由は、押したボタンのある案件の画面に出す
+        let workspace = state.workspace.clone();
+        cx.subscribe(&state.launch, move |_, launched: &Launched, cx| {
+            let note = launched.0.clone();
+            workspace.update(cx, |workspace, cx| workspace.set_note(note, cx));
         })
         .detach();
         state

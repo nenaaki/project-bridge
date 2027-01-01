@@ -14,8 +14,8 @@ use crate::state::{Fact, GithubState, LocalInfo, Workspace};
 
 /// 箱の上端から、共有フォルダの線を出す高さ（作業場所の線と重ならないように下げる）
 const SHARE_LINE_Y: f32 = BOX_HEIGHT - 14.;
-/// 作業場所の箱の高さ（使えるかのバッジが、必ず 1 つ付く）
-pub const FOLDER_HEIGHT: f32 = BOX_HEIGHT + BADGE_ROW;
+/// 作業場所の箱の高さ（使えるかのバッジと、起動のボタンの行が、必ず 1 つずつ付く）
+pub const FOLDER_HEIGHT: f32 = BOX_HEIGHT + BADGE_ROW + LINK_ROW;
 /// 図の幅の下限（これより狭いウィンドウでは、右側が切れる）
 const MIN_MAP_WIDTH: f32 = 620.;
 /// 画面の端から図までの余白（左右の合計）
