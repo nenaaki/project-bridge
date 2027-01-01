@@ -283,7 +283,7 @@ impl CaseMap {
         location: &Location,
         info: Option<&LocalInfo>,
         client: (SharedString, u32),
-        editor: Option<Editor>,
+        editor: Option<&Editor>,
     ) -> Card {
         let state = self.state.clone();
         let workspace = &self.state.workspace;
@@ -309,13 +309,9 @@ impl CaseMap {
         let (open, recheck, remove) = (location.clone(), location.clone(), location.clone());
         let (claude_at, editor_at) = (location.clone(), location.clone());
         let editor = editor.map(|editor| {
-            let label = match editor {
-                Editor::VsCode => "VS Code で開く",
-                Editor::Zed => "Zed で開く",
-            };
             link(
                 link_id("editor"),
-                label,
+                format!("{} で開く", editor.name),
                 ask(&state.launch, move |launch, cx| {
                     launch.open_editor(editor_at.clone(), cx)
                 }),

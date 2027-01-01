@@ -39,7 +39,7 @@ pub fn button(
 /// 文字だけの小さなボタン
 pub fn link(
     id: impl Into<ElementId>,
-    label: &'static str,
+    label: impl Into<SharedString>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     div()
@@ -49,7 +49,7 @@ pub fn link(
         .text_color(rgb(theme::FOCUS))
         .cursor_pointer()
         .hover(|s| s.text_color(rgb(theme::TEXT)))
-        .child(label)
+        .child(label.into())
         .on_click(move |event, window, cx| {
             // 箱の中にあるとき、箱を押したことにしない
             cx.stop_propagation();

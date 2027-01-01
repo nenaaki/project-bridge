@@ -27,6 +27,7 @@ use gpui::{
 };
 use gpui_platform::application;
 use project_bridge::instance::{self, Instance};
+use state::EditorProposed;
 use tray::TrayCommand;
 use ui::MainView;
 
@@ -56,6 +57,12 @@ fn main() {
         // 開き直したときに同じ状態を出すため）。起動時の確認もここで始まる
         let view = cx.new(MainView::new);
         let window = Rc::new(MainWindow::new(view.clone()));
+
+        // エディタの登録を頼まれたら、承認の欄を見せる
+        let launch = view.read(cx).launch().clone();
+        let asked = window.clone();
+        cx.subscribe(&launch, move |_, _: &EditorProposed, cx| asked.show(cx))
+            .detach();
 
         if let Some(instance) = instance {
             show_when_started_again(instance, window.clone(), cx);

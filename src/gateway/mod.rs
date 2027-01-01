@@ -5,29 +5,38 @@
 //! の順にたどって決める。案件に入っていないものには触れない。
 
 mod current;
+mod editors;
 mod relay;
 mod report;
 mod tasks;
 
 use std::path::Path;
 
+use async_channel::Sender;
 use project_bridge::ipc::{self, Request, Response};
 use serde::Deserialize;
 
+use crate::launch::Editor;
 use crate::{backlog, github};
 
 pub use relay::{register_command, relay_for};
 
-/// 待ち受けを始める
-pub fn start() -> Result<(), String> {
+/// 待ち受けを始める。頼まれたエディタの登録は `proposals` に送る
+pub fn start(proposals: Sender<Editor>) -> Result<(), String> {
     let listener = ipc::Listener::bind(&ipc::pipe_name()).map_err(|e| {
         format!("Claude Code からの接続を待ち受けられません。project-bridge がすでに起動していないか確かめてください（{e}）")
     })?;
-    std::thread::spawn(move || listener.run(handle));
+    std::thread::spawn(move || listener.run(move |request| handle(request, &proposals)));
     Ok(())
 }
 
-fn handle(request: Request) -> Response {
+fn handle(request: Request, proposals: &Sender<Editor>) -> Response {
+    // エディタはアプリ全体の設定なので、案件が決まらなくても扱える
+    match request.tool.as_str() {
+        "editors" => return editors::list(),
+        "register_editor" => return editors::propose(arguments(request.arguments)?, proposals),
+        _ => {}
+    }
     let current = current::find(Path::new(&request.folder))?;
     match request.tool.as_str() {
         "current_project" => Ok(current.describe()),

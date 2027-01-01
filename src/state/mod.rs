@@ -18,7 +18,7 @@ pub use claude::ClaudeState;
 pub use claude_code::ClaudeCodeState;
 pub use github::{Fact, GithubState, Login, RepoList};
 pub use knowledge::KnowledgeState;
-pub use launch::LaunchState;
+pub use launch::{EditorProposed, LaunchState};
 pub use workspace::{LocalInfo, Workspace};
 
 use github::GithubReady;
@@ -39,12 +39,14 @@ pub struct AppState {
 impl AppState {
     /// 設定を読み、裏でそれぞれにアクセスできるかを確かめ始める
     pub fn new(cx: &mut App) -> Self {
+        // Claude Code から頼まれたエディタの登録を、待ち受けのスレッドから画面に渡す
+        let (proposed, proposals) = async_channel::unbounded();
         let state = Self {
             claude: cx.new(ClaudeState::new),
-            claude_code: cx.new(ClaudeCodeState::new),
+            claude_code: cx.new(|cx| ClaudeCodeState::new(proposed, cx)),
             github: cx.new(GithubState::new),
             backlog: cx.new(BacklogState::new),
-            launch: cx.new(LaunchState::new),
+            launch: cx.new(|cx| LaunchState::new(proposals, cx)),
             workspace: cx.new(Workspace::new),
         };
         // いまの案件が変わったときと、GitHub を使えるとわかったときに、案件に要るものを読む

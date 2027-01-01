@@ -2,6 +2,7 @@
 
 mod backlog;
 mod claude_code;
+mod editor_form;
 mod launch;
 mod plain_input;
 
