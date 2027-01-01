@@ -1,6 +1,7 @@
 //! 画面。状態は `state` にあり、ここには表示と、選びかけ・入力しかけのものだけを置く。
 
 mod case;
+mod knowledge;
 mod scroll;
 mod settings;
 mod text_input;

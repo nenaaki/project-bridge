@@ -29,6 +29,7 @@ Windows 用のデスクトップアプリ（Rust）。アプリの目的は、�
 - リポジトリごとに、GitHub のブランチと PR のルール（既定のマージ先・PR が必須か・必須のチェック・マージの方法など）を読み、案件の画面に折りたたんで出し、`project_status` でも返す
 - リポジトリごとに、ブランチと PR の運用（PR を使うか・マージ先・マージの方法）を、GitHub のルールが許す範囲から選べる（`cases/workflow.rs`・`Case::workflows`）。既定は PR とマージコミット。ルールに合わなくなっても勝手に変えず、合わないことを伝える
 - Windows と WSL のディストリビューションごとに、Claude Code から使えるか（登録とつながり）を「接続の設定」と、作業場所の箱のバッジに出す（`claude/clients.rs`）。登録は変えない
+- リポジトリの箱から、ナレッジのページのつながりの図を別のウィンドウで開ける（`ui/knowledge/`。表示は ultra-tree-view）。つながりの有無と本数だけを出し、直す候補などの評価や、独自の項目の意味の解釈はしない。つながりは、書いてある場所（本文か項目の名前）ごとに表示を切り替えられる
 - 認証で WebView は使わない。ブラウザが要るときは標準ブラウザを開く
 
 ## GUI
@@ -67,6 +68,7 @@ src/
     claude_code.rs #   Claude Code との連携（待ち受けと、使えるかの確認）
     github.rs      #   GitHub のログインと、読んだもの（リポジトリの一覧・ルール・Issue の数）
     backlog.rs     #   Backlog のスペースの登録と、プロジェクトの一覧
+    knowledge.rs   #   ナレッジのつながり（図のウィンドウごと）
     workspace.rs   #   案件と、作業場所・共有フォルダ（変えたらその場で保存する）
   ui/              # 画面。mod.rs は上の帯と画面の切り替え
     theme.rs       #   色
@@ -74,6 +76,7 @@ src/
     text_input.rs  #   日本語（IME）を打てる 1 行の入力欄
     scroll.rs      #   ホイールで、画面全体と中の一覧のどちらを動かすかを決める
     settings/      #   接続の設定（サービスごとの欄と、キーを貼る簡易の入力欄 plain_input.rs）
+    knowledge/     #   ナレッジのつながりの図のウィンドウ（画面 mod.rs・組み立て diagram.rs）
     case/          #   案件の画面
       drag.rs      #     図でつかめるものと、つなげる組
       forms/       #     開く欄（選ぶ・使い方・作業報告）。同時に開くのは 1 つだけ
@@ -86,7 +89,7 @@ src/
   cases/           # 案件（中身 case.rs・全体の決まり collection.rs・保存と移行 file.rs・使い方 usage.rs・PR の運用 workflow.rs）
   local/           # ローカルリポジトリ（場所と git location.rs・WSL wsl.rs・状態 status.rs・リモートの見分け remotes.rs・関連付け registry.rs・落としたフォルダ dropped.rs）
   issue_text.rs    # 課題と Issue を文章にするときの共通の決まり
-  knowledge.rs     # リポジトリのナレッジ（OKF）の事実を集める（git grep で数えるだけ）
+  knowledge/       # リポジトリのナレッジ（OKF）の事実を集める（数える mod.rs・ページのつながり links.rs。どちらも git で読むだけ）
   store.rs         # 設定ファイル（%APPDATA%\project-bridge）の読み書きの共通処理
   cli.rs           # 外部コマンドを、コンソール窓を出さずに呼ぶ共通処理
 scripts/update.ps1 # ふだん使う版を %USERPROFILE%\.project-bridge に置き、起動し直す

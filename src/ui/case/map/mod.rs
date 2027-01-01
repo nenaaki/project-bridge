@@ -6,17 +6,21 @@ mod scene;
 mod surface;
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    Context, Div, Entity, ExternalPaths, Pixels, Point, Stateful, Window, div, prelude::*, px,
+    Bounds, Context, Div, Entity, ExternalPaths, Pixels, Point, Stateful, TitlebarOptions, Window,
+    WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, size,
 };
 
 use super::drag::{Dragged, Item};
 use super::forms::{CaseForms, FormsEvent, Picking};
 use crate::cases::{Link, RepoRef};
 use crate::claude::clients::Place;
+use crate::local::Location;
 use crate::state::AppState;
+use crate::ui::knowledge::KnowledgeView;
 use crate::ui::theme;
 use crate::ui::widgets::{self, ask, link};
 use cards::{Card, map_box};
@@ -40,6 +44,8 @@ pub struct CaseMap {
     map_origin: Rc<Cell<Point<Pixels>>>,
     /// 並べ直したときの箱の動き
     motion: Motion,
+    /// 開いたナレッジの図のウィンドウ（作業場所ごと。開いている途中なら None）
+    knowledge_windows: HashMap<Location, Option<WindowHandle<KnowledgeView>>>,
 }
 
 impl CaseMap {
@@ -68,7 +74,54 @@ impl CaseMap {
             hovered_link: None,
             map_origin: Rc::default(),
             motion: Motion::default(),
+            knowledge_windows: HashMap::new(),
         }
+    }
+
+    /// ナレッジの図を、別のウィンドウで開く。開いていれば前に出す
+    fn open_knowledge(&mut self, name: &str, place: &Location, cx: &mut Context<Self>) {
+        match self.knowledge_windows.get(place) {
+            Some(None) => return,
+            Some(Some(window)) => {
+                let shown = window.update(cx, |_, window, _| window.activate_window());
+                if shown.is_ok() {
+                    return;
+                }
+            }
+            None => {}
+        }
+        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(format!("ナレッジの図 ・ {name}").into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let location = place.clone();
+        let task = cx.open_window(options, |_, cx| {
+            cx.new(|cx| KnowledgeView::new(location, cx))
+        });
+        let place = place.clone();
+        self.knowledge_windows.insert(place.clone(), None);
+        cx.spawn(async move |map, cx| {
+            let opened = task.await;
+            map.update(cx, |map, cx| match opened {
+                Ok(window) => {
+                    map.knowledge_windows.insert(place, Some(window));
+                }
+                Err(e) => {
+                    map.knowledge_windows.remove(&place);
+                    let note = format!("ナレッジの図を開けません: {e}");
+                    map.state
+                        .workspace
+                        .update(cx, |workspace, cx| workspace.set_note(Some(note), cx));
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// ドラッグを始めた。`from` は、つかんだ図の箱の左上
@@ -280,7 +333,7 @@ impl CaseMap {
         }
         let workspace = self.state.workspace.read(cx);
         for (i, (repo, position)) in scene.repos.iter().zip(&map.repos).enumerate() {
-            let card = self.repo_card(i, scene.case, repo);
+            let card = self.repo_card(i, scene.case, repo, cx);
             let card = map_box(position, (map.column_width, scene.repo_heights[i]), card);
             let item = Item::Repo(repo.repo.clone());
             surface = surface.child(self.item_box(("map-repo", i), card, item, cx));

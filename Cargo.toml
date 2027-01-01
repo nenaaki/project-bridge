@@ -10,6 +10,8 @@ default-run = "project-bridge"
 gpui = { version = "0.3.0", default-features = false, features = ["windows-manifest"] }
 # 実行環境（Windows）に合う GPUI の土台を選ぶ
 gpui_platform = "0.3.0"
+# ナレッジのつながりの図を表示する（同じ gpui を使うだけで、ほかのクレートは増えない）
+ultra-tree-view = { git = "https://github.com/nenaaki/ultra-tree-view", tag = "v0.1.0" }
 # claude・gh の JSON 出力や保存データを読み書きする（どちらも GPUI が既に使っている版）
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

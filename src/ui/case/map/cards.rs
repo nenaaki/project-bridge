@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use gpui::{App, Div, SharedString, Stateful, div, prelude::*, px, rgb};
+use gpui::{App, Context, Div, SharedString, Stateful, div, prelude::*, px, rgb};
 
 use super::CaseMap;
 use super::layout::{self, BOX_HEIGHT, Position};
@@ -23,6 +23,8 @@ const BADGE_ASCII: f32 = 8.;
 const BADGE_PADDING: f32 = 18.;
 const BADGE_GAP: f32 = 4.;
 pub const BADGE_ROW: f32 = 26.;
+/// 状態の下のボタン（`Card::detail_link`）の行の高さ
+pub const LINK_ROW: f32 = 18.;
 
 /// バッジの文字と色
 pub type Badges = Vec<(SharedString, u32)>;
@@ -37,6 +39,8 @@ pub struct Card {
     pub border: u32,
     /// 文字と色
     pub badges: Badges,
+    /// 状態のすぐ下の行に出すボタン（ほかのボタンと並べると、狭い幅で切れるもの）
+    pub detail_link: Option<Stateful<Div>>,
     pub links: Vec<Stateful<Div>>,
 }
 
@@ -50,6 +54,7 @@ impl Card {
             detail_color: theme::NOTICE,
             border: theme::NOTICE,
             badges: Vec::new(),
+            detail_link: None,
             links: vec![action],
         }
     }
@@ -63,6 +68,7 @@ impl Card {
             detail_color: theme::MUTED,
             border: theme::PANEL,
             badges: Vec::new(),
+            detail_link: None,
             links: Vec::new(),
         }
     }
@@ -161,6 +167,7 @@ impl CaseMap {
             detail_color,
             badges: issue_badges(known.and_then(|facts| facts.as_ref().ok())),
             border: theme::GITHUB,
+            detail_link: None,
             links: vec![
                 link(("issues-open", index), "開く", move |_, _, cx| {
                     cx.open_url(&url)
@@ -188,6 +195,7 @@ impl CaseMap {
             detail_color: theme::MUTED,
             badges: usage_badges(&project.usage),
             border: theme::BACKLOG,
+            detail_link: None,
             links: vec![
                 link(("project-open", index), "開く", move |_, _, cx| {
                     cx.open_url(&url)
@@ -210,12 +218,26 @@ impl CaseMap {
         }
     }
 
-    pub fn repo_card(&self, index: usize, case: &Case, view: &RepoView) -> Card {
+    pub fn repo_card(
+        &self,
+        index: usize,
+        case: &Case,
+        view: &RepoView,
+        cx: &Context<Self>,
+    ) -> Card {
         let workspace = &self.state.workspace;
         let case_id = case.id;
         let url = format!("https://github.com/{}", view.repo.full_name);
         let target = view.repo.clone();
         let repo_id = view.repo.id;
+        let knowledge = view.knowledge.clone().map(|place| {
+            let name = view.repo.full_name.clone();
+            link(
+                ("repo-knowledge", index),
+                "ナレッジの図を開く",
+                cx.listener(move |map, _, _, cx| map.open_knowledge(&name, &place, cx)),
+            )
+        });
         let mut links = vec![link(("repo-open", index), "開く", move |_, _, cx| {
             cx.open_url(&url)
         })];
@@ -249,6 +271,7 @@ impl CaseMap {
             detail_color: theme::MUTED,
             border: theme::GITHUB,
             badges: report_badges(case, repo_id),
+            detail_link: knowledge,
             links,
         }
     }
@@ -289,6 +312,7 @@ impl CaseMap {
             detail_color,
             border: theme::PC,
             badges: vec![client],
+            detail_link: None,
             links: vec![
                 link(link_id("open"), "開く", move |_, _, cx| {
                     cx.open_with_system(&open.windows_path())
@@ -327,6 +351,7 @@ impl CaseMap {
             detail_color,
             border: theme::PC,
             badges: Vec::new(),
+            detail_link: None,
             links: vec![
                 link(("share-open", index), "開く", move |_, _, cx| {
                     cx.open_with_system(Path::new(&open))
@@ -398,6 +423,7 @@ pub fn map_box(position: &Position, (width, height): (f32, f32), card: Card) -> 
                 .text_color(rgb(card.detail_color))
                 .child(SharedString::from(card.detail)),
         )
+        .children(card.detail_link.map(|link| div().flex().child(link)))
         .children(badges)
         .child(links)
 }
